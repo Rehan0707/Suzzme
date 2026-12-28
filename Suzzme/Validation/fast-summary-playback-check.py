@@ -16,7 +16,9 @@ fixture = r'''
 import Foundation
 struct ProactiveLimits { static let briefingFreshness: TimeInterval = 3600 }
 enum DeliveryState { case ready, stale }
+struct Edition { var nextDelivery: Date }
 struct Briefing {
+    var edition: Edition?
     var deliveryState = DeliveryState.ready
     var narration = "A prepared summary."
     var createdAt = Date.now

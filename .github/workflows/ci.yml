@@ -40,5 +40,7 @@ jobs:
           zsh Suzzme/Validation/learning-buddy-check.sh
           zsh Suzzme/Validation/local-knowledge-check.sh
       - name: Test SuzzmeWatchedTransport package
-        working-directory: Suzzme/Packages/SuzzmeWatchedTransport
-        run: swift test
+        # Plain `swift test` runs 0 tests: they need a compile flag and TLS fixture.
+        run: |
+          command -v rg >/dev/null || brew install ripgrep
+          zsh Suzzme/Validation/watched-pinned-connection-check.sh
