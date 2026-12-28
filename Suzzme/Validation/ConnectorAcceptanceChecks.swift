@@ -3,7 +3,10 @@ import SwiftData
 
 private actor GmailRequestLog {
     private(set) var formats: [String] = []
+    private(set) var searches: [String] = []
     func record(_ request: URLRequest) {
+        if let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "q" })?.value { searches.append(query) }
         if let value = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
             .queryItems?.first(where: { $0.name == "format" })?.value { formats.append(value) }
     }
@@ -19,6 +22,7 @@ actor TestGmailAccount: GmailAuthorizationProviding {
     private var bodyAccess = false
     func gmailSelection() -> GmailSelection? { selection }
     func gmailBodyAccess() -> Bool { bodyAccess }
+    func allowSearchWithHeadersOnly() { bodyAccess = true }
     func setBodyAccess(_ enabled: Bool) {
         bodyAccess = enabled
         selection = GmailSelection(mode: .recentInbox, generation: UUID(), includeBodies: enabled)
@@ -129,6 +133,35 @@ actor IsolatedRefreshSource: InformationSource {
         let original = try await gmail.retrieve(.init(sources: [.gmail]), now: now)
         check(original.count == 1, "Gmail headers reach production store")
         check(original.first?.externalID.hasPrefix(GmailAccessGrant.namespace(for: "account-A")) == true, "Gmail records are account-scoped")
+        let headerAccount = TestGmailAccount()
+        let headers = GmailRequestLog()
+        let headerSource = GmailInformationSource(account: headerAccount, transport: { request in
+            await headers.record(request)
+            let url = request.url!
+            let payload: String
+            if url.path.hasSuffix("/messages") {
+                payload = url.query?.contains("pageToken=older") == true
+                    ? #"{"messages":[{"id":"old"}]}"#
+                    : #"{"messages":[{"id":"current"}],"nextPageToken":"older"}"#
+            } else {
+                let timestamp = url.lastPathComponent == "current" ? 1_800_000_000_000 : 1_799_956_799_999
+                payload = """
+                {"id":"\(url.lastPathComponent)","internalDate":"\(timestamp)","labelIds":["INBOX"],"payload":{"headers":[{"name":"Subject","value":"Review tomorrow"}]}}
+                """
+            }
+            return (Data(payload.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }, canSummarize: { true })
+        _ = try await headerSource.fetch(now: now, checkpoint: nil)
+        check(await headers.searches.isEmpty, "metadata-only Gmail grants never send search queries")
+        await headerAccount.allowSearchWithHeadersOnly()
+        let bounded = try await headerSource.fetchForBriefing(now: now.addingTimeInterval(300), checkpoint: nil,
+                                                             cutoff: now, calendar: .current)
+        check(await headers.searches == Array(repeating: "after:1799956799 before:1800000001", count: 2),
+              "Gmail filters each page to the briefing cutoff and 12-hour window")
+        check(await headers.formats == Array(repeating: "metadata", count: 4),
+              "a read-only grant without body opt-in still requests headers only")
+        check(!bounded.coverageLimited && bounded.observations.count == 1 && bounded.observations[0].externalID.hasSuffix("current"),
+              "Gmail rechecks exact timestamps and includes the cutoff")
         let bodyAccount = TestGmailAccount()
         await bodyAccount.setBodyAccess(true)
         let encoded = Data("Project review moved to 3 PM. Bring the brief.".utf8).base64EncodedString()
@@ -153,17 +186,34 @@ actor IsolatedRefreshSource: InformationSource {
         check(bodyEvents.count == 1 && bodyEvents[0].title.contains("Review moved to 3 PM"), "Gmail full message reaches on-device summary path")
         check(!bodyEvents[0].title.contains("Bring the brief"), "raw email body is not retained")
         check(await bodyRequests.formats == ["metadata", "full"], "message body is fetched only after recent metadata validation")
+        let paged = GmailInformationSource(account: bodyAccount, transport: { request in
+            let url = request.url!
+            let payload: String
+            if url.path.hasSuffix("/messages") {
+                payload = url.query?.contains("pageToken=next") == true
+                    ? #"{"messages":[{"id":"mail-1"},{"id":"mail-2"}]}"#
+                    : #"{"messages":[{"id":"mail-1"}],"nextPageToken":"next"}"#
+            } else if url.lastPathComponent == "mail-1" {
+                payload = metadata.replacingOccurrences(of: "INBOX", with: "TRASH")
+            } else {
+                payload = metadata.replacingOccurrences(of: "mail-1", with: "mail-2")
+            }
+            return (Data(payload.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        })
+        let page = try await paged.fetch(now: now, checkpoint: nil)
+        check(page.observations.count == 1 && page.validatedExternalIDs.first?.hasSuffix("mail-2") == true,
+              "short Gmail pages deduplicate and recheck inbox membership")
         let oversizedBodySource = GmailInformationSource(account: bodyAccount, transport: { request in
             let payload: Data
             if request.url!.path.hasSuffix("/messages") { payload = Data(#"{"messages":[{"id":"mail-1"}]}"#.utf8) }
             else if request.url!.query?.contains("format=full") == true { payload = Data(repeating: 65, count: GmailLimits.responseBytes + 1) }
-            else { payload = Data(#"{"id":"mail-1","internalDate":"1800000000000","payload":{"headers":[{"name":"Subject","value":"Project review"}]}}"#.utf8) }
+            else { payload = Data(#"{"id":"mail-1","internalDate":"1800000000000","labelIds":["INBOX"],"payload":{"headers":[{"name":"Subject","value":"Project review"}]}}"#.utf8) }
             return (payload, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         }, canSummarize: { true }, summarize: { _ in GmailBodySummary(text: "", usedOnDeviceModel: false) })
         let oversizedBatch = try await oversizedBodySource.fetch(now: now, checkpoint: nil)
         check(oversizedBatch.observations.count == 1 && oversizedBatch.observations[0].title == "Project review",
               "oversized Gmail body falls back to bounded headers")
-        let oldDate = Int(now.addingTimeInterval(-8 * 86_400).timeIntervalSince1970 * 1_000)
+        let oldDate = Int(now.addingTimeInterval(-43_201).timeIntervalSince1970 * 1_000)
         let oldMetadata = """
         {"id":"mail-1","internalDate":"\(oldDate)","payload":{"headers":[{"name":"Subject","value":"Old message"}]}}
         """
@@ -177,6 +227,17 @@ actor IsolatedRefreshSource: InformationSource {
         let oldFormats = await oldRequests.formats
         check(oldBatch.observations.isEmpty && oldFormats == ["metadata"],
               "old Gmail messages are excluded before any body request")
+        let bulkRequests = GmailRequestLog()
+        let bulkSource = GmailInformationSource(account: bodyAccount, transport: { request in
+            await bulkRequests.record(request)
+            let payload = request.url!.path.hasSuffix("/messages") ? #"{"messages":[{"id":"mail-1"}]}"#
+                : #"{"id":"mail-1","internalDate":"1800000000000","labelIds":["INBOX","IMPORTANT","CATEGORY_PROMOTIONS"],"payload":{"headers":[{"name":"Subject","value":"11 job recommendations"}]}}"#
+            return (Data(payload.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }, canSummarize: { true }, summarize: { _ in GmailBodySummary(text: "Unexpected", usedOnDeviceModel: true) })
+        let bulkBatch = try await bulkSource.fetch(now: now, checkpoint: nil)
+        let bulkFormats = await bulkRequests.formats
+        check(bulkBatch.observations.isEmpty && bulkFormats == ["metadata"],
+              "job recommendations are excluded before any body request even when marked important")
         await bodyAccount.revokeBodyAccess()
         check(await bodySource.authorization() == .permissionRequired, "revoked body scope blocks source")
         check(try await bodyEngine.retrieve(.init(sources: [.gmail]), now: now).isEmpty, "revoked body scope hides cached summary")

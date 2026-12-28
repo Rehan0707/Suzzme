@@ -9,13 +9,56 @@ struct ProactivePreferences {
     var briefingHour = 0
     var briefingMinute = 0
     var timeZoneIdentifier = TimeZone.current.identifier
+    var timeCriticalEnabled = false
+    var preparedAssistanceEnabled = true
+}
+
+enum InformationSourceID: Hashable, Sendable { case whatsapp, calendar, reminders, localKnowledge }
+
+@MainActor final class LocalKnowledgeController {
+    static let savedExcerptsChanged = Notification.Name("fixture-saved-excerpts")
+}
+
+enum AppleContextChanges {
+    static let calendarAndReminders = Notification.Name("fixture-calendar-and-reminders-change")
+}
+
+actor WhatsAppLocalAccess {
+    static let shared = WhatsAppLocalAccess()
+    static let selectionChanged = Notification.Name("fixture-whatsapp-selection")
+    private var signal = 0
+
+    func changeSignal() -> Int { signal }
+    func recordWrite() { signal += 1 }
 }
 
 @MainActor @Observable final class AppEnvironment {
+    static let summarySourceFactsChanged = Notification.Name("fixture-source-facts")
     var proactivePreferences = ProactivePreferences()
     let scheduledBriefing: ScheduledBriefingEngine
+    let localKnowledge = LocalKnowledgeController()
+    var allowsAutomaticPreparation: Bool {
+        proactivePreferences.dailyBriefingEnabled || proactivePreferences.preparedAssistanceEnabled || proactivePreferences.timeCriticalEnabled
+    }
+    private(set) var meetingsAvailable = false
+    private(set) var meetingRequests = 0
+    var meetingRoutineDue = false
+    func checkMeetingRoutineDue() {
+        if meetingRoutineDue { requestMeetingPreparation() }
+    }
+    func setMeetingPreparationAvailable(_ available: Bool) {
+        meetingsAvailable = available
+        if available { requestMeetingPreparation() }
+    }
+    func requestMeetingPreparation() { if meetingsAvailable { meetingRequests += 1 } }
     private(set) var loadReturned = false
     private(set) var companionScheduleRefreshes = 0
+    var companionUploadPending = false
+    var companionAwaitingIPhone = false
+    var delayRefinement = false
+    private(set) var verifiedReads: [Set<InformationSourceID>] = []
+    private(set) var refinementStarted = false
+    private(set) var canceledRefinement = false
     @ObservationIgnored private let load: @MainActor () async -> Void
 
     init(engine: ScheduledBriefingEngine, load: @escaping @MainActor () async -> Void = {}) {
@@ -27,7 +70,19 @@ struct ProactivePreferences {
         await load()
         loadReturned = true
     }
+    func retryCompanionSync(connectionRestored: Bool = false) async {}
     func refreshCompanionSchedule() async { companionScheduleRefreshes += 1 }
+    func refreshUrgentCompanionSummary() async {}
+    func refreshAutomaticSummary(sources: Set<InformationSourceID>, verifiedOnly: Bool) async -> Bool {
+        if verifiedOnly {
+            verifiedReads.append(sources)
+        } else if delayRefinement {
+            refinementStarted = true
+            do { try await Task.sleep(for: .seconds(10)) }
+            catch { canceledRefinement = true }
+        }
+        return true
+    }
 }
 
 @MainActor private final class LifecycleClock {
@@ -220,10 +275,63 @@ struct ProactivePreferences {
             try await sessionBeforeWake(root)
             try await stoppedCallbacks(root)
             try await noWindowAndClockChecks(root)
+            try await liveSourceChanges(root)
         } catch {
             expect(false, "fixture setup failed: \(error)")
         }
         print("Scheduled briefing lifecycle: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }
+    }
+
+    static func liveSourceChanges(_ root: URL) async throws {
+        let clock = LifecycleClock()
+        let engine = try makeEngine(root, "live-source-changes", clock: clock) { _ in
+            .init(generatedAt: clock.date)
+        }
+        let environment = AppEnvironment(engine: engine)
+        environment.delayRefinement = true
+        let controller = MacScheduledBriefingController(environment: environment)
+        defer { controller.stop() }
+        func waitFor(_ condition: () -> Bool, within duration: Duration) async -> Bool {
+            let deadline = ContinuousClock.now + duration
+            while !condition(), ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return condition()
+        }
+        expect(await waitFor({ environment.refinementStarted }, within: .seconds(2)),
+               "startup prepares verified facts before starting model work")
+        let initialReads = environment.verifiedReads.count
+        await WhatsAppLocalAccess.shared.recordWrite()
+        await WhatsAppLocalAccess.shared.recordWrite()
+        expect(await waitFor({ environment.verifiedReads.count > initialReads }, within: .seconds(1)),
+               "a new WhatsApp write starts a verified refresh within one second while refinement is pending")
+        expect(environment.verifiedReads.count == initialReads + 1 && environment.verifiedReads.last == [.whatsapp],
+               "a burst coalesces into one source-specific read")
+        expect(await waitFor({ environment.canceledRefinement }, within: .seconds(1)),
+               "a later write cancels the previous model refinement")
+        let afterWhatsApp = environment.verifiedReads.count
+        NotificationCenter.default.post(name: LocalKnowledgeController.savedExcerptsChanged, object: environment.localKnowledge)
+        NotificationCenter.default.post(name: LocalKnowledgeController.savedExcerptsChanged, object: environment.localKnowledge)
+        expect(await waitFor({ environment.verifiedReads.count > afterWhatsApp }, within: .seconds(1)),
+               "saved excerpts start a verified refresh within one second")
+        expect(environment.verifiedReads.count == afterWhatsApp + 1 && environment.verifiedReads.last == [.localKnowledge],
+               "a batch of saved excerpts refreshes only Local Knowledge")
+        let afterKnowledge = environment.verifiedReads.count
+        NotificationCenter.default.post(name: AppEnvironment.summarySourceFactsChanged, object: environment,
+                                        userInfo: ["source": InformationSourceID.reminders])
+        expect(await waitFor({ environment.verifiedReads.count > afterKnowledge }, within: .seconds(1))
+                && environment.verifiedReads.last == [.reminders],
+               "a confirmed settings change refreshes the affected local source")
+        let initialMeetings = environment.meetingRequests
+        NotificationCenter.default.post(name: AppleContextChanges.calendarAndReminders, object: nil)
+        expect(await waitFor({ environment.meetingRequests > initialMeetings }, within: .seconds(1)),
+               "calendar changes request meeting preparation when available")
+        controller.stop()
+        expect(!environment.meetingsAvailable, "stop disables meeting preparation")
+        let stoppedReads = environment.verifiedReads.count
+        await WhatsAppLocalAccess.shared.recordWrite()
+        try await Task.sleep(for: .milliseconds(550))
+        expect(environment.verifiedReads.count == stoppedReads, "a stopped controller leaves no live source polling")
     }
 }

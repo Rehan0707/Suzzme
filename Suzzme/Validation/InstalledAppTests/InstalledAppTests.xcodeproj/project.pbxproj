@@ -1,0 +1,52 @@
+// !$*UTF8*$!
+{
+    archiveVersion = 1;
+    objectVersion = 60;
+    objects = {
+        2C0000000000000000000001 = {
+            isa = PBXProject;
+            buildConfigurationList = 2C0000000000000000000002;
+            compatibilityVersion = "Xcode 15.0";
+            developmentRegion = en;
+            knownRegions = (en, Base);
+            mainGroup = 2C0000000000000000000003;
+            productRefGroup = 2C0000000000000000000004;
+            projectDirPath = "";
+            targets = (2C0000000000000000000005);
+        };
+        2C0000000000000000000002 = { isa = XCConfigurationList; buildConfigurations = (2C0000000000000000000006); defaultConfigurationName = Debug; };
+        2C0000000000000000000003 = { isa = PBXGroup; children = (2C0000000000000000000007, 2C0000000000000000000004); sourceTree = "<group>"; };
+        2C0000000000000000000004 = { isa = PBXGroup; children = (2C0000000000000000000008); name = Products; sourceTree = "<group>"; };
+        2C0000000000000000000005 = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = 2C0000000000000000000009;
+            buildPhases = (2C000000000000000000000A);
+            buildRules = ();
+            dependencies = ();
+            name = InstalledAppTests;
+            productName = InstalledAppTests;
+            productReference = 2C0000000000000000000008;
+            productType = "com.apple.product-type.bundle.ui-testing";
+        };
+        2C0000000000000000000006 = { isa = XCBuildConfiguration; name = Debug; buildSettings = {
+            SWIFT_VERSION = 6.0;
+            SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+            IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+            SDKROOT = iphoneos;
+            SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+        }; };
+        2C0000000000000000000007 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstalledAppTests.swift; sourceTree = "<group>"; };
+        2C0000000000000000000008 = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = InstalledAppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+        2C0000000000000000000009 = { isa = XCConfigurationList; buildConfigurations = (2C000000000000000000000B); defaultConfigurationName = Debug; };
+        2C000000000000000000000A = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (2C000000000000000000000C); runOnlyForDeploymentPostprocessing = 0; };
+        2C000000000000000000000B = { isa = XCBuildConfiguration; name = Debug; buildSettings = {
+            PRODUCT_NAME = "$(TARGET_NAME)";
+            GENERATE_INFOPLIST_FILE = YES;
+            PRODUCT_BUNDLE_IDENTIFIER = rehan.Suzzme.InstalledAppTests;
+            CODE_SIGN_STYLE = Automatic;
+            TARGETED_DEVICE_FAMILY = "1,2";
+        }; };
+        2C000000000000000000000C = { isa = PBXBuildFile; fileRef = 2C0000000000000000000007; };
+    };
+    rootObject = 2C0000000000000000000001;
+}

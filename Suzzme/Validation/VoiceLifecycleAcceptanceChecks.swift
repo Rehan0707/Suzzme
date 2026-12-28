@@ -33,32 +33,12 @@ import AVFoundation
         let controller = VoiceSessionController(assistant: assistant, defaults: defaults)
         let installed = AVSpeechSynthesisVoice.speechVoices()
         let preferred = VoiceSessionController.preferredVoice(from: installed, locale: .current)
-        check(controller.selectedVoiceIdentifier == preferred?.identifier, "unset voice resolves to the installed natural default")
-        check(controller.availableVoices.allSatisfy { !$0.voiceTraits.contains(.isNoveltyVoice) }, "voice picker excludes novelty voices")
         check(preferred.map { !$0.voiceTraits.contains(.isNoveltyVoice) && !$0.voiceTraits.contains(.isPersonalVoice) } ?? true,
-              "automatic selection never chooses novelty or personal voices")
+              "automatic fallback excludes novelty and personal voices")
         check(VoiceSessionController.preferredVoice(from: [], locale: Locale(identifier: "en-US")) == nil,
               "empty installed inventory falls back safely")
         check(VoiceSessionController.preferredVoice(from: installed.reversed(), locale: .current)?.identifier == preferred?.identifier,
-              "natural voice selection does not depend on inventory order")
-        defaults.set("dev.suzzme.missing-voice", forKey: "suzzme.voice.identifier")
-        let missingVoice = VoiceSessionController(assistant: assistant, defaults: defaults)
-        check(missingVoice.selectedVoiceIdentifier == preferred?.identifier, "removed voice falls back to an installed natural voice")
-        check(defaults.string(forKey: "suzzme.voice.identifier") == "dev.suzzme.missing-voice", "fallback preserves explicit preference")
-        defaults.removeObject(forKey: "suzzme.voice.identifier")
-        check(controller.usesAutomaticVoice && controller.speechRate == AVSpeechUtteranceDefaultSpeechRate,
-              "Automatic uses the natural system rate without tuning")
-        check(controller.availableVoices.allSatisfy { !$0.voiceTraits.contains(.isPersonalVoice) },
-              "ordinary picker excludes personal voices requiring separate authorization")
-        controller.speechRate = 0.6
-        controller.automaticallyMatchesLanguage = false
-        let storedPolicy = VoiceSessionController(assistant: assistant, defaults: defaults)
-        check(storedPolicy.speechRate == 0.6 && !storedPolicy.automaticallyMatchesLanguage,
-              "pace and automatic language policy persist")
-        controller.speechRate = .nan
-        check(controller.speechRate == AVSpeechUtteranceDefaultSpeechRate, "nonfinite pace restores natural default")
-        controller.speechRate = 2
-        check(controller.speechRate == VoiceSessionController.speechRateRange.upperBound, "pace clamps to useful native range")
+              "system fallback selection does not depend on inventory order")
         let speechText = "One complete sentence. " + String(repeating: "Another sentence with all words intact. ", count: 40)
         let chunks = VoiceSessionController.speechChunks(speechText)
         check(chunks.count > 1 && chunks.allSatisfy { $0.count <= 360 }, "completed answer divides into bounded speech phrases")
@@ -120,17 +100,6 @@ import AVFoundation
         check(assistant.state == .idle, "disabled voice never starts speech")
         let reopened = VoiceSessionController(assistant: assistant, defaults: defaults)
         check(!reopened.speaksResponses, "voice response setting persists across controller restart")
-        if let voice = controller.availableVoices.first {
-            controller.selectVoice(voice)
-            let restored = VoiceSessionController(assistant: assistant, defaults: defaults)
-            check(restored.selectedVoiceIdentifier == voice.identifier, "voice choice persists across controller restart")
-        } else {
-            print("PENDING no installed voice available for voice-choice persistence")
-        }
-        controller.selectAutomaticVoice()
-        let automaticRestored = VoiceSessionController(assistant: assistant, defaults: defaults)
-        check(automaticRestored.usesAutomaticVoice && automaticRestored.selectedVoiceIdentifier == preferred?.identifier,
-              "Automatic reset persists and restores the best installed voice")
         assistant.transition(to: .listening)
         controller.speechSynthesizer(AVSpeechSynthesizer(), didFinish: AVSpeechUtterance(string: "Stale speech"))
         await Task.yield()

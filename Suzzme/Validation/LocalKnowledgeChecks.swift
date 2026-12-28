@@ -1,5 +1,10 @@
 import Foundation
 
+private actor SavedExcerptProbe {
+    private(set) var visibleCounts: [Int] = []
+    func record(count: Int) { visibleCounts.append(count) }
+}
+
 private actor KnowledgeModelFixture: SuzzmeIntelligenceService {
     var selection = SuzzmeKnowledgeSelection(keep: true, sensitive: false, excerpts: ["Launch rehearsal is in Studio Cedar on 22 October."])
     var reply: SuzzmeKnowledgeReply? = .init(answer: "The note places launch rehearsal in Studio Cedar.", sourceNumbers: [1])
@@ -45,8 +50,14 @@ private actor KnowledgeModelFixture: SuzzmeIntelligenceService {
         let engine = LocalKnowledgeEngine(pipeline: pipeline, fileURL: url)
         let text = "Launch rehearsal is in Studio Cedar on 22 October. Bring the revised slides."
         let input = LocalKnowledgeInput(title: "Launch Plan", text: text)
+        let commits = SavedExcerptProbe()
         expect(try await engine.notes().isEmpty, "new library is genuinely empty")
-        let result = try await engine.analyze([input], owner: UUID())
+        let result = try await engine.analyze([input], owner: UUID(), didSave: {
+            let freshLibrary = LocalKnowledgeEngine(pipeline: pipeline, fileURL: url)
+            let count = try? await freshLibrary.notes().count
+            await commits.record(count: count ?? -1)
+        })
+        expect(await commits.visibleCounts == [1], "refresh is signaled after saved excerpts can be read from disk")
         expect(result.kept == 1 && result.skipped == 0, "keeps a grounded useful selection")
         let notes = try await engine.notes()
         expect(notes.count == 1 && notes[0].excerpts == ["Launch rehearsal is in Studio Cedar on 22 October."], "stores exact excerpts, not the entire document")
@@ -59,7 +70,9 @@ private actor KnowledgeModelFixture: SuzzmeIntelligenceService {
         expect(!raw.contains("Bring the revised slides"), "unselected raw text is not persisted")
         let reopened = LocalKnowledgeEngine(pipeline: pipeline, fileURL: url)
         expect(try await reopened.notes() == notes, "notes survive reopening")
-        let duplicate = try await engine.analyze([.init(title: "Renamed file", text: text)], owner: UUID())
+        let duplicate = try await engine.analyze([.init(title: "Renamed file", text: text)], owner: UUID(),
+            didSave: { await commits.record(count: -1) })
+        expect(await commits.visibleCounts == [1], "unchanged re-imports do not request a summary refresh")
         expect(duplicate.unchanged == 1 && duplicate.kept == 0, "content digest skips renamed identical documents")
         expect(await model.calls == 1, "unchanged documents do not invoke inference again")
         let beforePrivacy = await model.calls
@@ -186,8 +199,9 @@ private actor KnowledgeModelFixture: SuzzmeIntelligenceService {
         do { _ = try await LocalKnowledgeController.readFiles([binary]); expect(false, "non-UTF8 rejected") }
         catch { expect(true, "non-UTF8 rejected") }
         let unavailable = LocalKnowledgeEngine(pipeline: .init(primary: BasicIntelligenceService()), fileURL: root.appendingPathComponent("unavailable.json"))
-        do { _ = try await unavailable.analyze([input], owner: UUID()); expect(false, "unavailable model never fabricates knowledge") }
-        catch { expect(true, "unavailable model never fabricates knowledge") }
+        _ = try await unavailable.analyze([input], owner: UUID())
+        let literalNotes = try await unavailable.notes()
+        expect(literalNotes.count == 1 && literalNotes[0].usedModelForSelection == false && literalNotes[0].excerpts.allSatisfy(text.contains), "unavailable model retains labeled literal excerpts, never fabricated knowledge")
         print("Local Knowledge: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }
     }

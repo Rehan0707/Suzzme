@@ -142,6 +142,63 @@ import Foundation
               "literal matching does not grant one-shot screen consent")
         check(!ScreenContextPolicy.mayCapture("Point to Save", mode: .off, isVoice: true, explicitlyAllowed: false),
               "literal matching does not bypass Screen Awareness Off")
+
+        // MARK: - On-Device Mascot Screen Flight & Physics Checks
+        let notchOrigin = MacMascotFlightPhysics.Point(x: 960, y: 12)
+        let elementTarget = MacMascotFlightPhysics.Point(x: 320, y: 640)
+        let flight = MacMascotFlightPhysics(start: notchOrigin, target: elementTarget)
+
+        check(flight.distance > 0 && flight.duration >= 0.45 && flight.duration <= 0.75,
+              "flight duration scales appropriately with screen distance")
+        let pStart = flight.position(at: 0)
+        let pEnd = flight.position(at: 1)
+        check(abs(pStart.x - notchOrigin.x) < 0.0001 && abs(pStart.y - notchOrigin.y) < 0.0001,
+              "flight trajectory starts precisely at camera notch")
+        check(abs(pEnd.x - elementTarget.x) < 0.0001 && abs(pEnd.y - elementTarget.y) < 0.0001,
+              "flight trajectory lands precisely at target element")
+
+        let midPos = flight.position(at: 0.5)
+        check(midPos.x.isFinite && midPos.y.isFinite,
+              "mid-flight position is finite and non-degenerate")
+        check(flight.controlPoint.y <= (notchOrigin.y + elementTarget.y) / 2.0,
+              "parabolic flight control point arcs upward toward top of display")
+
+        let s0 = flight.scale(at: 0)
+        let sApex = flight.scale(at: 0.5)
+        let s1 = flight.scale(at: 1)
+        check(abs(s0 - 1.0) < 0.0001 && abs(s1 - 1.0) < 0.0001,
+              "mascot scale is 1.0 at start and arrival")
+        check(abs(sApex - 1.35) < 0.0001,
+              "mascot mid-air squash and stretch peaks at 1.35x zoom")
+
+        let bank0 = flight.tangentAngle(at: 0)
+        let bankApex = flight.tangentAngle(at: 0.5)
+        let bank1 = flight.tangentAngle(at: 1)
+        check(bank0.isFinite && bankApex.isFinite && bank1.isFinite,
+              "mascot dynamic flight banking produces finite tangent angles")
+        check(abs(bank0) <= 35.0 && abs(bankApex) <= 35.0 && abs(bank1) <= 35.0,
+              "mascot banking is gracefully bounded to preserve natural mascot posture")
+
+        // Reversal flight symmetry
+        let reverseFlight = flight.reversed()
+        let rStart = reverseFlight.position(at: 0)
+        let rEnd = reverseFlight.position(at: 1)
+        check(abs(rStart.x - elementTarget.x) < 0.0001 && abs(rEnd.x - notchOrigin.x) < 0.0001,
+              "return flight reverses seamlessly back to camera notch")
+
+        // Degenerate zero-distance handling
+        let degenerate = MacMascotFlightPhysics(start: notchOrigin, target: notchOrigin)
+        check(degenerate.distance == 0 && degenerate.position(at: 0.5).x == notchOrigin.x,
+              "zero-distance degenerate flight handles zero division gracefully")
+
+        // Multi-monitor negative display coordinate support
+        let secondaryNotch = MacMascotFlightPhysics.Point(x: -960, y: 12)
+        let secondaryTarget = MacMascotFlightPhysics.Point(x: -1600, y: 800)
+        let multiMonFlight = MacMascotFlightPhysics(start: secondaryNotch, target: secondaryTarget)
+        check(multiMonFlight.position(at: 0.5).x < 0,
+              "negative origin multi-monitor flight retains correct negative display coordinates")
+        check(multiMonFlight.scale(at: 0.5) == 1.35,
+              "multi-monitor flight preserves identical mid-air squash-and-stretch")
         print("Clicky screen guidance checks: \(passed) passed / \(failed) failed")
         if failed > 0 { throw NSError(domain: "ClickyScreenGuidanceChecks", code: failed) }
     }

@@ -54,6 +54,7 @@ xcrun swiftc -swift-version 6 -parse-as-library -module-cache-path "$local_knowl
   Suzzme/Core/Intelligence/SuzzmeCore.swift \
   Suzzme/Core/Knowledge/LocalKnowledgeEngine.swift \
   Suzzme/Core/Knowledge/LocalKnowledgeController.swift \
+  Suzzme/Core/Knowledge/MarkdownVaultParser.swift \
   Suzzme/Core/Integrations/SharedAppContext.swift \
   Suzzme/Core/Integrations/SharedAppScreenshot.swift \
   Suzzme/Core/Integrations/SharedAppContextController.swift \

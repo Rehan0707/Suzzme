@@ -11,6 +11,7 @@ xcrun swiftc -swift-version 6 -parse-as-library -module-cache-path "$local_knowl
   Suzzme/Core/Models/DailyBriefing.swift \
   Suzzme/Core/Models/SuzzmeAssistantState.swift \
   Suzzme/DesignSystem/Theme/SuzzmeTheme.swift \
+  Suzzme/DesignSystem/Components/SuzzmeMascotArtwork.swift \
   Suzzme/Core/Invocation/SuzzmePresenceTheme.swift \
   Suzzme/Core/Invocation/AssistantPresentation.swift \
   Suzzme/Core/Persistence/StoredSuzzmeItem.swift \
@@ -53,6 +54,7 @@ xcrun swiftc -swift-version 6 -parse-as-library -module-cache-path "$local_knowl
   Suzzme/Core/Intelligence/SuzzmeCore.swift \
   Suzzme/Core/Knowledge/LocalKnowledgeEngine.swift \
   Suzzme/Core/Knowledge/LocalKnowledgeController.swift \
+  Suzzme/Core/Knowledge/MarkdownVaultParser.swift \
   Validation/LocalKnowledgeRuntime.swift -o "$local_knowledge_check_output/LocalKnowledgeRuntime"
 
 "$local_knowledge_check_output/LocalKnowledgeRuntime" "$@"

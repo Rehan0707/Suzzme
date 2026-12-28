@@ -179,8 +179,7 @@ private actor InterruptedLocalSpeech {
         let assistant = AssistantStateController()
         let voice = VoiceSessionController(assistant: assistant, defaults: defaults,
             localSpeechRenderer: { await held.render($0) })
-        voice.speechEngine = .natural
-        voice.previewSelectedVoice()
+        voice.previewVoice()
         for _ in 0..<100 {
             if await held.started { break }
             try? await Task.sleep(for: .milliseconds(1))
@@ -439,11 +438,37 @@ private actor InterruptedLocalSpeech {
         voice.emitRecognitionForCheck("Please summarize my day", owner: owner)
         try? await Task.sleep(for: .seconds(1))
         voice.emitRecognitionForCheck("Please summarize my day", owner: owner)
-        try? await Task.sleep(for: .milliseconds(1100))
+        try? await Task.sleep(for: .milliseconds(1150))
         check(voice.isFinalizing && !voice.isListening,
               "repeated unchanged recognition callbacks do not delay automatic end of speech")
         voice.emitRecognitionForCheck("Please summarize my day", final: true, owner: owner)
         check(voice.finalTranscript == "Please summarize my day", "automatic stop submits the final transcript")
+
+        owner = voice.seedRecognitionForCheck(waitsForRelease: false)
+        voice.emitRecognitionForCheck("Send this after I stop talking", owner: owner)
+        try? await Task.sleep(for: .seconds(3))
+        check(voice.finalTranscript == "Send this after I stop talking" && !voice.isListening,
+              "a speech pause sends usable words automatically without Done or a final callback")
+        let autoSentOwner = voice.finalizedSessionID
+        voice.emitRecognitionForCheck("Late replacement", final: true, owner: owner)
+        check(voice.finalTranscript == "Send this after I stop talking" && voice.finalizedSessionID == autoSentOwner,
+              "late recognition cannot replace an automatically submitted request")
+
+        owner = voice.seedRecognitionForCheck(waitsForRelease: false)
+        voice.emitRecognitionForCheck("Keep listening while I speak", owner: owner)
+        try? await Task.sleep(for: .seconds(1))
+        voice.emitLevelForCheck(0.4, owner: owner)
+        try? await Task.sleep(for: .milliseconds(1150))
+        check(voice.isListening && voice.finalizedSessionID == nil,
+              "resumed speech extends the two-second pause even before new words arrive")
+        try? await Task.sleep(for: .milliseconds(1300))
+        check(voice.finalTranscript == "Keep listening while I speak" && voice.finalizedSessionID == owner.sessionID,
+              "a fresh pause sends the owned transcript once")
+
+        owner = voice.seedRecognitionForCheck()
+        voice.emitRecognitionForCheck("Keep this while the keys are held", owner: owner)
+        try? await Task.sleep(for: .milliseconds(2400))
+        check(voice.isListening && voice.finalizedSessionID == nil, "held shortcut still waits for key release")
 
         owner = voice.seedRecognitionForCheck()
         voice.emitRecognitionForCheck("   ", final: true, owner: owner)
@@ -655,7 +680,7 @@ private actor InterruptedLocalSpeech {
         toggleVoice.speaksResponses = false
         check(toggleVoice.isPreviewing && toggleVoice.queuedSpeechIDsForCheck == togglePreviewQueue
               && toggleAssistant.state == .idle,
-              "disabling response narration does not cancel an intentional voice audition")
+              "disabling response narration does not cancel an intentional voice preview")
         toggleVoice.stopPreview()
 
         toggleVoice.speaksResponses = true

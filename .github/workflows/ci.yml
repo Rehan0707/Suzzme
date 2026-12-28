@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  node-services:
+    name: ConnectorServer, BrowserExtension & VoiceGateway Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: ConnectorServer tests
+        run: npm --prefix Suzzme/ConnectorServer test
+      - name: BrowserExtension tests
+        run: |
+          node Suzzme/BrowserExtension/Tests/protocol-check.mjs
+          node Suzzme/BrowserExtension/Tests/github-connection-check.mjs
+          node Suzzme/BrowserExtension/Tests/integration-connection-check.mjs
+      - name: VoiceGateway tests
+        run: node --test voice-gateway/src/index.test.ts
+
+  swift-validation:
+    name: Swift Core Validation & Package Tests
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Swift core validation suites
+        run: |
+          zsh Suzzme/Validation/check.sh
+          zsh Suzzme/Validation/step10-check.sh
+          zsh Suzzme/Validation/step15-google-check.sh
+          zsh Suzzme/Validation/global-screen-check.sh
+          zsh Suzzme/Validation/zoom-and-siri-check.sh
+          zsh Suzzme/Validation/learning-buddy-check.sh
+          zsh Suzzme/Validation/local-knowledge-check.sh
+      - name: Test SuzzmeWatchedTransport package
+        working-directory: Suzzme/Packages/SuzzmeWatchedTransport
+        run: swift test

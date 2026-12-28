@@ -23,6 +23,7 @@ import UIKit
 private struct CompanionReviewSheet: View {
     var scheme: ColorScheme
     var typeSize: DynamicTypeSize
+    var cardWidth: CGFloat = 374
     private let phases: [SuzzmeLiveActivityPhase] = [.checking, .understanding, .speaking, .summaryReady]
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
@@ -34,7 +35,7 @@ private struct CompanionReviewSheet: View {
                     Text(phase.title).font(.caption).foregroundStyle(.secondary)
                     HStack(alignment: .top, spacing: 24) {
                         SuzzmeCompanionActivityCard(phase: phase, motionEnabled: false)
-                            .frame(width: 374)
+                            .frame(width: cardWidth)
                             .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 26))
                         SuzzmeCompanionSmallView(entry: entry(phase))
                             .padding(16).frame(width: 170, height: 170)
@@ -43,7 +44,7 @@ private struct CompanionReviewSheet: View {
                 }
             }
         }
-        .padding(28).frame(width: 650, alignment: .leading)
+        .padding(28).frame(width: cardWidth + 276, alignment: .leading)
         .background(Color(uiColor: .systemBackground))
         .environment(\.colorScheme, scheme)
         .dynamicTypeSize(typeSize)
@@ -65,13 +66,18 @@ private struct CompanionReviewSheet: View {
             ? URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true) : URL.documentsDirectory
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var heights: [String: Double] = [:]
-        for (name, scheme, size) in [("Light", ColorScheme.light, DynamicTypeSize.large), ("Dark", .dark, .large), ("Accessibility", .dark, .accessibility5)] {
-            let renderer = ImageRenderer(content: CompanionReviewSheet(scheme: scheme, typeSize: size))
+        let configurations: [(String, ColorScheme, DynamicTypeSize, CGFloat)] = [
+            ("Light", .light, .large, 374), ("Dark", .dark, .large, 374),
+            ("Accessibility", .dark, .accessibility5, 374),
+            ("Compact", .light, .accessibility5, 320), ("Large", .dark, .large, 420)
+        ]
+        for (name, scheme, size, width) in configurations {
+            let renderer = ImageRenderer(content: CompanionReviewSheet(scheme: scheme, typeSize: size, cardWidth: width))
             renderer.scale = 2
             if let data = renderer.uiImage?.pngData() { try? data.write(to: directory.appendingPathComponent("Companion-\(name).png")) }
             for phase in [SuzzmeLiveActivityPhase.checking, .understanding, .speaking, .summaryReady, .confirmation, .completed] {
                 let card = SuzzmeCompanionActivityCard(phase: phase, motionEnabled: false)
-                    .frame(width: 374).environment(\.colorScheme, scheme).dynamicTypeSize(size)
+                    .frame(width: width).environment(\.colorScheme, scheme).dynamicTypeSize(size)
                 let measured = ImageRenderer(content: card)
                 measured.scale = 1
                 heights["\(name)-\(phase.rawValue)"] = measured.uiImage.map { Double($0.size.height) }

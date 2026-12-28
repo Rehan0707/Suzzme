@@ -3,10 +3,11 @@ import AVFoundation
 
 // Appended to a temporary controller copy. No test hooks ship; no audio plays.
 extension VoiceSessionController {
+    fileprivate var systemVoiceForQualityCheck: AVSpeechSynthesisVoice? { resolvedVoice }
     fileprivate func voiceForQualityCheck(_ text: String) -> AVSpeechSynthesisVoice? { resolvedVoice(for: text) }
     fileprivate func utteranceForQualityCheck(_ text: String) -> AVSpeechUtterance { configuredUtterance(text, voice: resolvedVoice) }
-    fileprivate func deliveryForQualityCheck(_ text: String, style: DeliveryStyle? = nil, final: Bool = true) -> AVSpeechUtterance {
-        configuredUtterance(text, voice: resolvedVoice, style: style, isFinalPhrase: final)
+    fileprivate func deliveryForQualityCheck(_ text: String, confirmation: Bool = false, final: Bool = true) -> AVSpeechUtterance {
+        configuredUtterance(text, voice: resolvedVoice, confirmation: confirmation, isFinalPhrase: final)
     }
     fileprivate func completeSpeechForQualityCheck() { completeSpeech(preview: false) }
     fileprivate var hasQueuedSpeechForQualityCheck: Bool { neuralOwnerID != nil || !speechSegments.isEmpty || neuralPlayer != nil }
@@ -15,12 +16,13 @@ extension VoiceSessionController {
 
 private actor HeldLocalSpeech {
     private var continuation: CheckedContinuation<Data, Never>?
-    private(set) var started = false
+    private(set) var receivedText: String?
+    var started: Bool { receivedText != nil }
     private(set) var returned = false
     func render(_ text: String) async -> Data {
         let data = await withCheckedContinuation { continuation in
             self.continuation = continuation
-            started = true
+            receivedText = text
         }
         returned = true
         return data
@@ -41,7 +43,6 @@ private actor HeldLocalSpeech {
         defer { defaults.removePersistentDomain(forName: domain) }
         let assistant = AssistantStateController()
         let voice = VoiceSessionController(assistant: assistant, defaults: defaults)
-        check(voice.deliveryStyle == .warm, "new voice settings start with restrained warm delivery")
         let installed = AVSpeechSynthesisVoice.speechVoices()
         let ranked = VoiceSessionController.rankedVoices(from: installed, locale: .current)
         let language = Locale.current.language.languageCode?.identifier ?? "en"
@@ -51,45 +52,21 @@ private actor HeldLocalSpeech {
         check(ranked.allSatisfy { !$0.voiceTraits.contains(.isNoveltyVoice) && !$0.voiceTraits.contains(.isPersonalVoice) }, "ordinary automatic voices exclude novelty and personal traits")
         let sameLanguageText = "Good morning. You have one important thing today. Your next class is at ten thirty, and you have two unfinished reminders."
         if language == "en" {
-            check(voice.voiceForQualityCheck(sameLanguageText)?.identifier == voice.selectedVoiceIdentifier, "English production answer retains Settings regional voice")
+            check(voice.voiceForQualityCheck(sameLanguageText)?.identifier == voice.systemVoiceForQualityCheck?.identifier,
+                  "English system fallback retains the current regional voice")
         }
-        if let chosen = ranked.last {
-            voice.selectVoice(chosen)
-            check(voice.voiceForQualityCheck(sameLanguageText)?.identifier == chosen.identifier, "explicit voice beats automatic ranking and language detection")
-            let reopened = VoiceSessionController(assistant: assistant, defaults: defaults)
-            check(reopened.explicitVoiceIdentifier == chosen.identifier, "audition choice persists after controller restart")
-        }
-        voice.selectAutomaticVoice()
-        voice.deliveryStyle = .natural
         let utterance = voice.utteranceForQualityCheck(sameLanguageText)
-        check(utterance.rate == AVSpeechUtteranceDefaultSpeechRate && utterance.pitchMultiplier == 1 && utterance.volume == 1, "production and preview factory preserves natural rate pitch volume")
-        check(utterance.preUtteranceDelay == 0 && utterance.postUtteranceDelay == 0, "no artificial pre or post pauses")
-        check(utterance.voice?.identifier == voice.selectedVoiceIdentifier, "production factory uses the resolved installed voice")
-        voice.deliveryStyle = .warm
-        let warm = voice.deliveryForQualityCheck(sameLanguageText, final: false)
-        check(warm.rate < utterance.rate && warm.pitchMultiplier == 1.02 && warm.volume == 1,
-            "warm delivery adds restrained expression without reducing audibility")
-        check(warm.preUtteranceDelay == 0 && warm.postUtteranceDelay == 0.08,
-            "warm delivery starts immediately and breathes only between chunks")
-        let calm = voice.deliveryForQualityCheck(sameLanguageText, style: .calm, final: false)
-        check(calm.rate < warm.rate && calm.pitchMultiplier == 0.98 && calm.postUtteranceDelay == 0.14,
-            "calm delivery gives softer intonation and more room between phrases")
-        let finalPhrase = voice.deliveryForQualityCheck(sameLanguageText)
-        check(finalPhrase.postUtteranceDelay == 0, "final phrase never adds an artificial completion delay")
-        let confirmationDelivery = voice.deliveryForQualityCheck(sameLanguageText, style: .natural)
-        check(confirmationDelivery.rate == utterance.rate && confirmationDelivery.pitchMultiplier == 1 && confirmationDelivery.postUtteranceDelay == 0,
-            "confirmation delivery can preserve the native neutral factory")
-        check([warm,calm,finalPhrase,confirmationDelivery].allSatisfy { $0.speechString == sameLanguageText && $0.voice?.identifier == utterance.voice?.identifier },
-            "expression preserves every fact, word range and explicit installed voice")
-        voice.deliveryStyle = .calm
-        let restoredDelivery = VoiceSessionController(assistant: assistant, defaults: defaults)
-        check(restoredDelivery.deliveryStyle == .calm, "delivery preference survives restart")
-        voice.speechRate = VoiceSessionController.speechRateRange.lowerBound
-        check(voice.deliveryForQualityCheck(sameLanguageText).rate >= VoiceSessionController.speechRateRange.lowerBound,
-            "expression respects the existing supported rate bounds")
-        voice.speechRate = AVSpeechUtteranceDefaultSpeechRate
-        voice.deliveryStyle = .natural
-        if let selected = utterance.voice { print("Installed runtime voice: \(selected.name) / \(selected.language) / quality \(selected.quality.rawValue)") }
+        check(utterance.rate == AVSpeechUtteranceDefaultSpeechRate && utterance.pitchMultiplier == 1 && utterance.volume == 1,
+              "system fallback keeps native rate, intonation, and volume")
+        let phrase = voice.deliveryForQualityCheck(sameLanguageText, final: false)
+        check(phrase.preUtteranceDelay == 0 && phrase.postUtteranceDelay == 0.12,
+              "system fallback breathes between chunks")
+        let confirmationUtterance = voice.deliveryForQualityCheck(sameLanguageText, confirmation: true, final: false)
+        check(confirmationUtterance.speechString == sameLanguageText && confirmationUtterance.postUtteranceDelay == 0,
+              "system confirmation retains every word and native timing")
+        let aside = "You have time — take a breath. Your follow-up is at 10–11."
+        check(VoiceSessionController.conversationalSpeech(aside) == "You have time, take a breath. Your follow-up is at 10–11.",
+              "conversational pauses preserve hyphenated words and schedule ranges")
         let formatted = "# Tomorrow\n• **10:30** — AI class\n• 7:00 — Finish assignment\n[Details](https://example.com/private)\nhttps://example.com/raw"
         let spoken = VoiceSessionController.speechText(formatted)
         check(!spoken.contains("https") && !spoken.contains("**") && !spoken.contains("•") && !spoken.contains("#"), "markdown bullets and links never read literally")
@@ -115,27 +92,26 @@ private actor HeldLocalSpeech {
         check(assistant.state == .success, "failed audio preparation still completes readable response")
         voice.failedOutputForQualityCheck(confirmation: true)
         check(assistant.state == .awaitingConfirmation, "failed audio preparation preserves explicit confirmation")
-        check(voice.speechEngine == .apple, "existing Apple voice remains selected until natural voice is chosen")
-        voice.speechEngine = .natural
-        check(VoiceSessionController(assistant: assistant, defaults: defaults).speechEngine == .natural,
-            "natural engine choice persists without replacing Apple voice preference")
-        for scenario in ["stop", "responses-off", "preview-stop", "engine-change"] {
+        for scenario in ["stop", "responses-off", "preview-stop", "confirmation"] {
             let held = HeldLocalSpeech()
             let pending = VoiceSessionController(assistant: assistant, defaults: defaults, localSpeechRenderer: { await held.render($0) })
             pending.speaksResponses = true
-            pending.speechEngine = .natural
-            if scenario == "preview-stop" { pending.previewSelectedVoice() }
+            if scenario == "preview-stop" { pending.previewVoice() }
+            else if scenario == "confirmation" { pending.speak(confirmation, then: .awaitingConfirmation) }
             else { pending.speak("This is a complete English answer that stays on this device.") }
             for _ in 0..<100 { if await held.started { break }; try await Task.sleep(for: .milliseconds(1)) }
             check(pending.isPreparingSpeech && !pending.isSpeaking && pending.hasQueuedSpeechForQualityCheck,
                 "\(scenario): generation is pending without claiming audible playback")
+            if scenario == "confirmation" {
+                let received = await held.receivedText
+                check(received == confirmation, "the same on-device voice reads every confirmation word")
+            }
             switch scenario {
             case "responses-off": pending.speaksResponses = false
             case "preview-stop":
                 pending.speaksResponses = false
                 check(pending.isPreviewing, "explicit preview survives disabling response narration")
                 pending.stopPreview()
-            case "engine-change": pending.speechEngine = .apple
             default: pending.stopSpeech()
             }
             await held.release()

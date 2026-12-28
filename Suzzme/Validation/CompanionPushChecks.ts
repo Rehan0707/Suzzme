@@ -26,6 +26,13 @@ check((push.body as any).aps['content-available']===1);
 check(makePush(job,{...device,start_token:null,device_token:null},'rehan.Suzzme',now)===null);
 check(makePush(job,{...device,device_token:null},'rehan.Suzzme',now)===null);
 check(makePush({...job,kind:'end'},device,'rehan.Suzzme',now)===null);
+const prepared: Job = {...job,kind:'prepared',event_key:'prepared:synthetic-review'};
+push=makePush(prepared,{...device,activity_token:'c'.repeat(64)},'rehan.Suzzme',now)!;
+check(push.pushType==='alert' && push.tokenColumn==='device_token');
+check((push.body as any)['suzzme.destination']==='prepared-review');
+check((push.body as any).aps['interruption-level']==='active');
+check(!JSON.stringify(push.body).includes('synthetic-review') && !JSON.stringify(push.body).includes('alice'));
+check(makePush(prepared,{...device,urgent_enabled:false},'rehan.Suzzme',now)===null);
 push=makePush({...job,kind:'end'},{...device,activity_token:'c'.repeat(64)},'rehan.Suzzme',now)!;
 check((push.body as any).aps.event==='end');check((push.body as any).aps['dismissal-date']===Math.floor(now/1000));
 check(isInvalidToken(410,'Unregistered'));check(isInvalidToken(400,'BadDeviceToken'));check(!isInvalidToken(403,'InvalidProviderToken'));
@@ -43,24 +50,36 @@ const env=new Map<string,string>([['COMPANION_WORKER_SECRET','test-worker'],['SU
 let handler:(r:Request)=>Promise<Response>;
 (globalThis as any).Deno={env:{get:(key:string)=>env.get(key)},serve:(value:typeof handler)=>{handler=value}};
 await import('../../supabase/functions/companion-delivery/index.ts');
-let calls:string[]=[];let finishes:any[]=[];let appleStatus=200;
+let calls:string[]=[];let finishes:any[]=[];let appleStatus=200;let nextJob=job;let reviewIsCurrent=true;
 const originalFetch=globalThis.fetch;
 globalThis.fetch=async(input:any,init:any)=>{
  const url=String(input);calls.push(url);
- if(url.includes('claim_companion_deliveries'))return Response.json([job]);
+ if(url.includes('claim_companion_deliveries'))return Response.json([nextJob]);
+ if(url.endsWith('/rpc/companion_prepared_delivery_current')) {
+   assert.deepEqual(JSON.parse(init.body), {p_id:prepared.id,p_lease:prepared.lease_id});
+   return Response.json(reviewIsCurrent);
+ }
  if(url.includes('companion_devices?')&&(!init||init.method==='GET'))return Response.json([device]);
  if(url.includes('companion_summaries?'))return Response.json([{firebase_uid:'alice'}]);
  if(url.includes('push.apple.com'))return appleStatus===200?new Response(null,{status:200}):Response.json({reason:'Unregistered'},{status:410});
+ if(url.endsWith('/rpc/prepare_due_cloud_summaries'))return Response.json(1);
  if(url.includes('companion_delivery_jobs?')){finishes.push(JSON.parse(init.body));return new Response(null,{status:204});}
  if(url.includes('companion_devices?')&&init.method==='PATCH')return new Response(null,{status:204});
  throw Error('Unexpected fixture route');
 };
 check((await handler!(new Request('https://worker.invalid',{method:'POST'}))).status===401);check(calls.length===0);
 const request=()=>new Request('https://worker.invalid',{method:'POST',headers:{'x-companion-worker-secret':'test-worker'}});
-env.delete('APNS_PRIVATE_KEY');check((await handler!(request())).status===503);check(calls.length===0);env.set('APNS_PRIVATE_KEY',pem);
+env.delete('APNS_PRIVATE_KEY');check((await handler!(request())).status===503);check(calls.length===1 && calls[0].endsWith('/rpc/prepare_due_cloud_summaries'));env.set('APNS_PRIVATE_KEY',pem);
 let result=await handler!(request());check(result.status===200);check((await result.json()).accepted===1);check(finishes[0].state==='sent');
 check(calls.some(x=>x.includes('api.sandbox.push.apple.com')));
 appleStatus=410;finishes=[];calls=[];await handler!(request());check(finishes[0].state==='pending');
 check(calls.some(x=>x.includes('device_token=eq.')));
+nextJob=prepared;appleStatus=200;finishes=[];calls=[];
+await handler!(request());
+check(finishes[0].state==='sent' && calls.some(x=>x.endsWith('/rpc/companion_prepared_delivery_current')));
+check(!calls.some(x=>x.includes('companion_summaries?')));
+reviewIsCurrent=false;finishes=[];calls=[];
+await handler!(request());
+check(finishes[0].state==='failed' && !calls.some(x=>x.includes('push.apple.com')));
 globalThis.fetch=originalFetch;
 console.log(`Companion push checks: ${count} passed / 0 failed`);

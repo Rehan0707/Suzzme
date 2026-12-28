@@ -156,10 +156,11 @@ struct IntegrationSafetyChecks {
         check(IntegrationAccountPolicy.maximumAccounts == 16,
               "the accepted sixteen-account bound is retained")
         let directory = IntegrationDirectoryItem.catalog
-        check(directory.count == 132 && Set(directory.map(\.name)).count == directory.count
+        check(directory.count == 136 && directory.contains(where: { $0.id == "granola" })
+              && Set(directory.map(\.name)).count == directory.count
               && Set(directory.map(\.id)).count == directory.count
               && IntegrationDirectoryItem.requestedCatalogCount == 64,
-              "the complete directory includes 132 unique apps and all 64 requested entries")
+              "the directory includes Granola, 136 unique apps, and all 64 requested entries")
         let composioIDs: Set<String> = ["github", "linkedin", "slack", "outlook", "gmail"]
         let nativeConnectables = directory.filter {
             $0.availability == .connectable && !composioIDs.contains($0.id)

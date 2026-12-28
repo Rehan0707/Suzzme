@@ -9,6 +9,48 @@ import SwiftUI
             SuzzmeMascotAppearance.shared.select(color)
         }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for held in [false, true] {
+            let size = MacAssistantSurfaceMetrics.size(state: .listening, signal: .none,
+                notchWidth: 180, notchHeight: 32)
+            let content = MacAssistantNotchSurface(state: .listening, theme: .suzzmePurple,
+                animation: .minimal, signal: .none, hasNotch: true, notchWidth: 180,
+                notchHeight: 32, audioLevel: 0.45, transcript: held ? "What should I prepare for tomorrow?" : "Summarize the important updates from my groups.", isPushToTalk: held,
+                onCancel: {}, onInvoke: {})
+                .frame(width: size.width, height: size.height)
+                .padding(32).background(Color(white: 0.12))
+            let renderer = ImageRenderer(content: content)
+            renderer.scale = 2
+            if let image = renderer.nsImage, let data = image.tiffRepresentation,
+               let bitmap = NSBitmapImageRep(data: data), let png = bitmap.representation(using: .png, properties: [:]) {
+                try png.write(to: directory.appendingPathComponent("Voice-\(held ? "Hold" : "Tap").png"))
+            }
+        }
+        let focus = MacFocusActivity(title: "Prepare the project review",
+            targetTasks: ["Review the proposal", "Write down the next step"],
+            startDate: .now.addingTimeInterval(-600), endDate: .now.addingTimeInterval(900))
+        for attached in [true, false] {
+            for expanded in [true, false] {
+                for paused in [true, false] {
+                    let activity = paused ? focus.paused() : focus
+                    let size = MacAssistantSurfaceMetrics.size(state: .idle, signal: .none,
+                        notchWidth: 180, notchHeight: attached ? 32 : 0,
+                        focusActivity: activity, isHovered: expanded)
+                    let content = MacAssistantNotchSurface(state: .idle, theme: .suzzmePurple,
+                        animation: .minimal, signal: .none, hasNotch: attached,
+                        notchWidth: 180, notchHeight: attached ? 32 : 0, isHovered: expanded,
+                        focusActivity: activity, onFocusExtend: {}, onFocusStop: {},
+                        onOpenFocusPlan: {}, onFocusTogglePause: {}, onCancel: {}, onInvoke: {})
+                        .frame(width: size.width, height: size.height)
+                        .padding(32).background(Color(white: 0.12))
+                    let renderer = ImageRenderer(content: content)
+                    renderer.scale = 2
+                    if let image = renderer.nsImage, let data = image.tiffRepresentation,
+                       let bitmap = NSBitmapImageRep(data: data), let png = bitmap.representation(using: .png, properties: [:]) {
+                        try png.write(to: directory.appendingPathComponent("Focus-\(attached ? "Notch" : "Fallback")-\(expanded ? "Expanded" : "Compact")-\(paused ? "Paused" : "Active").png"))
+                    }
+                }
+            }
+        }
         for state in SuzzmeAssistantState.allCases {
             for mode in ["Light", "Dark", "LargeType"] {
                 let dark = mode != "Light"
@@ -41,25 +83,30 @@ import SwiftUI
         for mode in ["Light", "Dark"] {
             let size = MacAssistantSurfaceMetrics.size(state: .idle, signal: .none,
                 notchWidth: 180, review: nil, response: nil, notchHeight: 32, isHovered: true)
-            let content = VStack(spacing: 0) {
-                Text("Development simulation · physical alignment pending")
-                    .font(.caption).foregroundStyle(.secondary).padding(.bottom, 24)
-                MacAssistantNotchSurface(state: .idle, theme: .suzzmePurple,
-                    animation: .minimal, signal: .none, hasNotch: true,
-                    notchWidth: 180, notchHeight: 32, isHovered: true,
-                    onCancel: {}, onInvoke: {}, onPushToTalkPress: {}, onPushToTalkRelease: {})
-                    .frame(width: size.width, height: size.height)
-                Spacer()
-            }
-            .padding(.top, 28)
-            .frame(width: 540, height: 600)
+            let canvas = CGSize(width: size.width + 64, height: size.height + 32)
+            let content = MacAssistantNotchSurface(state: .idle, theme: .suzzmePurple,
+                animation: .minimal, signal: .none, hasNotch: true,
+                notchWidth: 180, notchHeight: 32, isHovered: true,
+                onOpenDailySummary: {}, onPlayBriefing: {}, onAsk: { _ in true },
+                onCancel: {}, onInvoke: {}, onPushToTalkPress: {}, onPushToTalkRelease: {})
+            .frame(width: size.width, height: size.height)
+            .frame(width: canvas.width, height: canvas.height, alignment: .top)
             .background(mode == "Light" ? Color.white : Color(white: 0.12))
             .environment(\.colorScheme, mode == "Light" ? .light : .dark)
-            let renderer = ImageRenderer(content: content)
-            renderer.scale = 2
-            if let image = renderer.nsImage, let data = image.tiffRepresentation,
-               let bitmap = NSBitmapImageRep(data: data),
-               let png = bitmap.representation(using: .png, properties: [:]) {
+            // ImageRenderer cannot draw the AppKit text field. Render the
+            // same hosted SwiftUI view the production notch panel uses.
+            let host = NSHostingView(rootView: content)
+            let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -10000, y: -10000), size: canvas),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.close() }
+            window.orderFrontRegardless()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+            host.layoutSubtreeIfNeeded()
+            if let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                guard let png = bitmap.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
                 try png.write(to: directory.appendingPathComponent("\(mode)-hover.png"))
             }
         }

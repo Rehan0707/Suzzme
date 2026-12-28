@@ -7,6 +7,11 @@ xcrun swiftc -swift-version 6 -parse-as-library \
   Suzzme/Core/Models/SuzzmeItem.swift Suzzme/Core/Models/ExtractedSuzzmeItem.swift Suzzme/Core/Models/DailyBriefing.swift \
   Suzzme/Core/Context/SuzzmeContextQuery.swift Suzzme/Core/Context/SuzzmeContextItem.swift Suzzme/Core/Context/ContextEngine.swift \
   Suzzme/Core/Memory/SessionMemoryEngine.swift \
+  Suzzme/Core/Persistence/StoredSuzzmeItem.swift \
+  Suzzme/Core/LongTermMemory/LongTermMemoryModels.swift \
+  Suzzme/Core/LongTermMemory/LongTermMemoryStore.swift \
+  Suzzme/Core/LongTermMemory/LongTermMemoryEngine.swift \
+  Suzzme/Core/Information/InformationModels.swift Suzzme/Core/Proactive/ProactiveModels.swift \
   Suzzme/Core/Context/ScreenContext.swift \
   Suzzme/Core/Context/ScreenContextPolicy.swift \
   Suzzme/Core/Privacy/PrivacyEngine.swift Suzzme/Core/Intelligence/IntelligenceCapability.swift Suzzme/Core/Intelligence/IntelligenceService.swift \

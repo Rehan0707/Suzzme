@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Presentation sizing only; never substitutes for physical notch acceptance.
 @main @MainActor struct PremiumPresenceChecks {
-    static func main() {
+    static func main() async throws {
         _ = NSApplication.shared
         var passed = 0
         func check(_ value: Bool, _ label: String) {
@@ -82,6 +82,24 @@ import SwiftUI
         controller.update(state: .understanding, theme: .suzzmePurple, animation: .minimal,
                           interactionID: secondRequest, onCancel: {}, onInvoke: {})
         check(panel()?.isVisible == true, "a new request reopens the surface even when its phase and copy match")
+        controller.dismiss()
+
+        controller.update(state: .listening, theme: .suzzmePurple, animation: .gentle, onCancel: {}, onInvoke: {})
+        check(panel()?.isVisible == true && (panel()?.frame.height ?? 0) >= 44,
+              "first presentation is immediately visible at its full height")
+        let listeningFrame = panel()?.frame
+        controller.update(state: .success, theme: .suzzmePurple, animation: .gentle, response: answer, onCancel: {}, onInvoke: {})
+        controller.update(state: .listening, theme: .suzzmePurple, animation: .gentle,
+                          audioLevel: 0.4, onCancel: {}, onInvoke: {})
+        controller.update(state: .listening, theme: .suzzmePurple, animation: .gentle,
+                          audioLevel: 0.8, onCancel: {}, onInvoke: {})
+        try await Task.sleep(for: .seconds(SuzzmeTheme.Motion.presenceExpansion + 0.15))
+        check(panel()?.frame == listeningFrame, "rapid resize and audio updates settle at the newest frame")
+
+        controller.update(state: .success, theme: .suzzmePurple, animation: .gentle, response: answer, onCancel: {}, onInvoke: {})
+        controller.hideCurrentPresentation()
+        try await Task.sleep(for: .seconds(SuzzmeTheme.Motion.presenceExpansion + 0.15))
+        check(panel()?.isVisible == false, "a completed resize cannot restore a dismissed panel")
         controller.dismiss()
         print("Premium Presence layout checks: \(passed) passed / 0 failed")
     }

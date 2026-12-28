@@ -39,8 +39,6 @@ xcrun swiftc -disable-sandbox -swift-version 6 -enable-upcoming-feature Nonisola
   Suzzme/Core/Invocation/SuzzmePresenceTheme.swift \
   Suzzme/Core/Invocation/AssistantPresentation.swift \
   Suzzme/Core/Voice/VoiceTranscriptFinalizer.swift \
-  Suzzme/Core/Voice/SuzzmeAssemblyAITranscription.swift \
-  Suzzme/Core/Voice/SuzzmePCM16AudioConverter.swift \
   Validation/VoiceTestCloudStub.swift \
   Suzzme/Core/Voice/VoiceSessionController.swift \
   Suzzme/Core/Models/ExtractedSuzzmeItem.swift \

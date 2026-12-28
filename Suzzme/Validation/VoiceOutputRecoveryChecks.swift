@@ -1,22 +1,31 @@
 // Compiled with the real controller in a temporary file so private queue ownership
-// can be checked. The cloud fixture fails locally; no account, network, or microphone
+// can be checked. The local renderer fixture throws; no account, network, or microphone
 // is used. Recovery briefly queues a synthetic utterance with the installed Apple voice.
 import Foundation
 
-enum SuzzmeCloudVoiceError: Error { case unavailable, invalidResponse }
-@MainActor enum SuzzmeCloudVoice {
-    static var isConfigured = true
-    static var hold = false
-    static var pending: CheckedContinuation<Data, any Error>?
-    static func speech(_ text: String) async throws -> Data {
-        if hold {
-            return try await withCheckedThrowingContinuation { pending = $0 }
-        }
-        throw SuzzmeCloudVoiceError.unavailable
-    }
+enum SuzzmeCloudVoiceError: Error { case unavailable }
+enum SuzzmeCloudVoice {
     static func temporaryTranscriptionToken() async throws -> String {
         throw SuzzmeCloudVoiceError.unavailable
     }
+}
+
+private actor LocalSpeechFailure {
+    private var hold = false
+    private var pending: CheckedContinuation<Data, any Error>?
+    var isPending: Bool { pending != nil }
+
+    func suspendNextRequests() { hold = true }
+    func render(_ text: String) async throws -> Data {
+        if hold { return try await withCheckedThrowingContinuation { pending = $0 } }
+        throw Failure.unavailable
+    }
+    func failRequest() {
+        pending?.resume(throwing: Failure.unavailable)
+        pending = nil
+    }
+
+    enum Failure: Error { case unavailable }
 }
 
 extension VoiceSessionController {
@@ -40,32 +49,22 @@ extension VoiceSessionController {
         defaults.set(false, forKey: "suzzme.voice.deviceOnly")
         defaults.set("cloud", forKey: "suzzme.voice.engine")
         let assistant = AssistantStateController()
-        let initial = VoiceSessionController(assistant: assistant, defaults: defaults)
-        check(initial.speechEngine == .cloud, "explicitly selected cloud mode remains available")
-        initial.speechEngine = .apple
-        let restored = VoiceSessionController(assistant: assistant, defaults: defaults)
-        check(restored.speechEngine == .apple, "saved Apple choice overrides gateway configuration")
-        initial.speechEngine = .natural
-        check(VoiceSessionController(assistant: assistant, defaults: defaults).speechEngine == .natural,
-              "saved on-device voice survives restart")
-        defaults.removeObject(forKey: "suzzme.voice.engine")
-        SuzzmeCloudVoice.isConfigured = false
-        check(VoiceSessionController(assistant: assistant, defaults: defaults).speechEngine == .apple,
-              "unconfigured gateway defaults to device voice")
-        SuzzmeCloudVoice.isConfigured = true
-        defaults.set("cloud", forKey: "suzzme.voice.engine")
-        let voice = VoiceSessionController(assistant: assistant, defaults: defaults)
+        defaults.set(0.6, forKey: "suzzme.voice.rate")
+        defaults.set("calm", forKey: "suzzme.voice.delivery")
+        defaults.set("removed.voice", forKey: "suzzme.voice.identifier")
+        let failure = LocalSpeechFailure()
+        let voice = VoiceSessionController(assistant: assistant, defaults: defaults, localSpeechRenderer: { try await failure.render($0) })
         let briefingID = UUID()
         assistant.transition(to: .understanding)
         voice.speakBriefing("Voice recovery check.", id: briefingID)
+        check(voice.isPreparingSpeech, "legacy voice settings still start local synthesis")
         await voice.outputTask?.value
-        check(voice.nativeQueued, "failed cloud generation queues device speech")
-        check(!voice.isPreparingSpeech, "failed cloud generation leaves preparation")
-        check(voice.briefingOwner == briefingID && voice.interruptedBriefingID == nil,
-              "fallback retains briefing ownership")
-        check(voice.speechEngine == .cloud, "temporary fallback preserves selected engine")
-        check(voice.message == "Suzzme Voice is unavailable. Using your Apple voice.",
-              "fallback explains recovery without exposing service errors")
+        check(!voice.nativeQueued, "failed local generation leaves alternate speech unqueued")
+        check(!voice.isPreparingSpeech, "failed local generation leaves preparation")
+        check(voice.briefingOwner == nil && voice.interruptedBriefingID == briefingID,
+              "failed speech marks the briefing interrupted")
+        check(voice.message == "Suzzme’s Voice is temporarily unavailable. You can still read this response.",
+              "failure leaves a readable response")
         voice.stopSpeech()
         check(!voice.nativeQueued && voice.briefingOwner == nil,
               "stop cancels recovered native speech and briefing")
@@ -73,31 +72,28 @@ extension VoiceSessionController {
         let narration = "Your meeting is at nine. Your deadline is at noon. Your appointment is at four."
         voice.speak(narration, preserveFullText: true)
         await voice.outputTask?.value
-        check(voice.nativeQueued && voice.speechCharacters == narration.utf16.count,
-              "summary playback retains every sentence rather than shortening the prepared result")
+        check(!voice.nativeQueued, "failed summary playback leaves alternate speech unqueued")
         voice.stopSpeech()
 
-        SuzzmeCloudVoice.hold = true
+        await failure.suspendNextRequests()
         assistant.transition(to: .understanding)
         voice.speak("Cancelled recovery check.")
         let cancelledTask = voice.outputTask
-        for _ in 0..<100 where SuzzmeCloudVoice.pending == nil { await Task.yield() }
-        check(SuzzmeCloudVoice.pending != nil, "cloud request reaches suspension")
+        for _ in 0..<100 { if await failure.isPending { break }; await Task.yield() }
+        check(await failure.isPending, "local render reaches suspension")
         voice.stopSpeech()
-        SuzzmeCloudVoice.pending?.resume(throwing: SuzzmeCloudVoiceError.unavailable)
-        SuzzmeCloudVoice.pending = nil
+        await failure.failRequest()
         await cancelledTask?.value
         check(!voice.nativeQueued && !voice.isPreparingSpeech && !voice.isSpeaking,
-              "late cloud failure cannot revive cancelled speech")
+              "late local failure cannot revive cancelled speech")
 
         assistant.transition(to: .understanding)
         voice.speak("Muted recovery check.")
         let mutedTask = voice.outputTask
-        for _ in 0..<100 where SuzzmeCloudVoice.pending == nil { await Task.yield() }
-        check(SuzzmeCloudVoice.pending != nil, "second cloud request reaches suspension")
+        for _ in 0..<100 { if await failure.isPending { break }; await Task.yield() }
+        check(await failure.isPending, "second local render reaches suspension")
         voice.speaksResponses = false
-        SuzzmeCloudVoice.pending?.resume(throwing: SuzzmeCloudVoiceError.unavailable)
-        SuzzmeCloudVoice.pending = nil
+        await failure.failRequest()
         await mutedTask?.value
         check(!voice.nativeQueued && !voice.isPreparingSpeech,
               "turning spoken responses off prevents a late fallback")

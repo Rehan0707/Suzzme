@@ -4,7 +4,11 @@ cd "${0:A:h}/.."
 output=$(mktemp -d)
 trap 'rm -rf "$output"' EXIT
 
+sed '/^\/\/\/ Firebase identity/,$d; /^import Firebase/d' Suzzme/App/CompanionSummaryStore.swift > "$output/CompanionSummary.swift"
+cp Suzzme/Core/Information/WhatsAppAnnouncementEvidence.swift "$output/WhatsAppAnnouncementEvidence.swift"
+
 xcrun swiftc -disable-sandbox -swift-version 6 -enable-upcoming-feature NonisolatedNonsendingByDefault -module-cache-path "$output/cache" -parse-as-library -framework SwiftData -framework SwiftUI -framework EventKit -framework AVFoundation -framework Speech -framework Contacts \
+  Suzzme/App/CompanionDeliveryPolicy.swift "$output/CompanionSummary.swift" \
   Suzzme/Core/Models/SuzzmeItem.swift \
   Suzzme/Core/Models/SuzzmeAssistantState.swift \
   Suzzme/Core/Context/SuzzmeContextItem.swift \
@@ -19,6 +23,7 @@ xcrun swiftc -disable-sandbox -swift-version 6 -enable-upcoming-feature Nonisola
   Suzzme/Core/LongTermMemory/LongTermMemoryModels.swift \
   Suzzme/Core/LongTermMemory/LongTermMemoryStore.swift \
   Suzzme/Core/Information/InformationModels.swift \
+  "$output/WhatsAppAnnouncementEvidence.swift" \
   Suzzme/Core/Information/InformationStore.swift \
   Suzzme/Core/Information/InformationEngine.swift \
   Suzzme/Core/Information/GmailSelection.swift Suzzme/Core/Information/GmailAccessGrant.swift \
@@ -33,6 +38,9 @@ xcrun swiftc -disable-sandbox -swift-version 6 -enable-upcoming-feature Nonisola
   Suzzme/Core/Persistence/RecoverableJSONFile.swift \
   Suzzme/Core/Proactive/ProactiveIntelligenceStore.swift \
   Suzzme/Core/Proactive/ProactiveIntelligenceEngine.swift \
+  Suzzme/Core/Proactive/FollowUpDraftCoordinator.swift \
+  Suzzme/Core/Background/ScheduledBriefingModels.swift \
+  Suzzme/Core/Background/MeetingPreparationSchedule.swift \
   Suzzme/Core/Actions/CapabilityActionModels.swift \
   Suzzme/Core/Actions/ActionPolicy.swift \
   Suzzme/Core/Actions/ActionExecutionCoordinator.swift \
@@ -43,8 +51,6 @@ xcrun swiftc -disable-sandbox -swift-version 6 -enable-upcoming-feature Nonisola
   Suzzme/Core/Invocation/SuzzmePresenceTheme.swift \
   Suzzme/Core/Invocation/AssistantPresentation.swift \
   Suzzme/Core/Voice/VoiceTranscriptFinalizer.swift \
-  Suzzme/Core/Voice/SuzzmeAssemblyAITranscription.swift \
-  Suzzme/Core/Voice/SuzzmePCM16AudioConverter.swift \
   Validation/VoiceTestCloudStub.swift \
   Suzzme/Core/Voice/VoiceSessionController.swift \
   Suzzme/Platform/Shared/ProactiveNotificationDelivery.swift \
@@ -58,7 +64,7 @@ print -r -- "$result"
 [[ "$test_status" == "0" ]]
 passed=$(print -r -- "$result" | awk -F': ' '/^Step 10 behavioral checks passed:/ { print $2 }')
 failed=$(print -r -- "$result" | awk -F': ' '/^Step 10 behavioral checks failed:/ { print $2 }')
-[[ "$passed" == "219" ]]
+[[ "$passed" == "359" ]]
 [[ "$failed" == "0" ]]
 
 # Architectural boundaries are checked in addition to executing production behavior.

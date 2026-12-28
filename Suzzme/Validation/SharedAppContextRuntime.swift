@@ -6,7 +6,7 @@ import Foundation
         let responder = SharedAppResponder(pipeline: pipeline)
         let capability = await pipeline.capability()
         var evidence: [String: Any] = ["capability": capability.displayDescription, "scope": "Real production responder and Apple Foundation Models; fictional source, not a connected WhatsApp account"]
-        let source = try SharedAppSnapshot(source: .whatsapp, text: "Mina: Project Larch's rehearsal is in Studio Cedar on 22 October 2026 at 10:00. It is a practice session, not the public launch. Can you review the slides beforehand?")
+        let source = try SharedAppSnapshot(source: .linkedin, text: "Mina: Project Larch's rehearsal is in Studio Cedar on 22 October 2026 at 10:00. It is a practice session, not the public launch. Can you review the slides beforehand?")
         evidence["source"] = source.text
         do {
             let answer = try await responder.answer(source, task: .question, question: "Where is the Larch rehearsal?")
@@ -21,6 +21,9 @@ import Foundation
             evidence["error"] = error.localizedDescription
         }
         let data = try JSONSerialization.data(withJSONObject: evidence, options: [.prettyPrinted, .sortedKeys])
-        try data.write(to: URL(fileURLWithPath: CommandLine.arguments[1])); print(String(decoding: data, as: UTF8.self))
+        let targetURL = CommandLine.arguments.count > 1
+            ? URL(fileURLWithPath: CommandLine.arguments[1])
+            : FileManager.default.temporaryDirectory.appendingPathComponent("SharedAppContextRuntimeOutput-\(UUID()).json")
+        try data.write(to: targetURL); print(String(decoding: data, as: UTF8.self))
     }
 }

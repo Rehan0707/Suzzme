@@ -41,7 +41,15 @@ struct P0UnavailableReminders: ContextSource {
 @main @MainActor struct P0BlockerChecks {
     static var passed = 0, failed = 0
     static func check(_ value: Bool, _ name: String) { if value { passed += 1; print("PASS \(name)") } else { failed += 1; print("FAIL \(name)") } }
-    static func main() async throws {
+    static func main() async {
+        do { try await run() }
+        catch {
+            let problem = error as NSError
+            print("P0 failure: \(problem.domain) \(problem.code) \(problem.userInfo)")
+            exit(1)
+        }
+    }
+    static func run() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("P0-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -68,6 +76,9 @@ struct P0UnavailableReminders: ContextSource {
             let r = try await memoryCore.respond(to:q,sources:[],existingFingerprints:[],progress:{_ in})
             check(r.text.contains("remember") && r.extractedItems.isEmpty, "explicit memory still reaches admission: \(q)")
         }
+        let savedMemory = try await memoryStore.memories()
+        check(savedMemory.contains { $0.type == .project && $0.name == "Atlas" }, "memory admission persists the project instead of only returning a response")
+        check(savedMemory.contains { $0.type == .preference && $0.name.localizedCaseInsensitiveContains("morning") }, "memory admission persists the preference with valid required fields")
         let capture = try await router.route(text:"Save this information.",context:[],existingFingerprints:[])
         check(capture.extractedItems.isEmpty && capture.text.contains("Which information"), "missing capture referent asks clarification")
         let today = Calendar.current.startOfDay(for:now)

@@ -46,6 +46,8 @@ xcrun swiftc -swift-version 6 -whole-module-optimization -parse-as-library -modu
  Suzzme/Core/Background/ScheduledBriefingModels.swift \
  Suzzme/Core/Background/ScheduledBriefingActivity.swift \
  Suzzme/Platform/macOS/MacBackgroundPreparationView.swift \
+ Suzzme/Core/Intelligence/MacFocusActivity.swift \
+ Suzzme/Platform/macOS/MacNotchFocusView.swift \
  Suzzme/Platform/macOS/MacAssistantPresence.swift \
  Validation/FinalUIPresenceRender.swift -o "$bundle/Contents/MacOS/PresenceRender"
 "$bundle/Contents/MacOS/PresenceRender" "${1:-Validation/Reports/FinalUI/PresencePreviews}" "${2:-blue}"

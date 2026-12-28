@@ -119,6 +119,52 @@ struct Step6BehavioralChecks {
         records = try await store.memories(now: Date(timeIntervalSince1970: 1_735_900_000))
         expect(!records.contains { $0.name == "Goa" }, "temporal memory after expiry")
 
+        // Corrections use an isolated store. They must not upsert over other
+        // records, reset expiration or sever the person's project relationship.
+        do {
+            let edits = LongTermMemoryStore(modelContainer: try container())
+            await edits.authorize(request)
+            guard case let .relationship(person, project) = try await edits.commit(
+                .relationship(person: "Ada Bean", project: "Orchard"), requestID: request
+            ) else { fatalError("missing relationship") }
+            let corrected = try await edits.correct(person, name: "  Ada Green ", detail: "  Design partner  ")
+            expect(corrected.id == person.id && corrected.type == person.type, "correction preserves identity")
+            expect(corrected.name == "Ada Green" && corrected.detail == "Design partner", "trim edited fields")
+            expect(corrected.provenance == .userExplicit, "correction has explicit provenance")
+            expect(try await edits.related(to: "Ada Green").contains { $0.id == project.id }, "corrected source stays linked")
+            expect(try await edits.related(to: "Orchard").contains { $0 == corrected }, "inverse relationship shows new name")
+            do {
+                _ = try await edits.correct(person, name: "Old edit", detail: "Outdated")
+                expect(false, "stale edit rejected")
+            } catch MemoryCorrectionError.changed { expect(true, "stale edit rejected") }
+            do {
+                _ = try await edits.correct(corrected, name: " ORCHARD ", detail: "Collision")
+                expect(false, "duplicate edit rejected")
+            } catch MemoryCorrectionError.duplicate { expect(true, "duplicate edit rejected") }
+            for value in [" ", String(repeating: "a", count: 4097), "My password is hunter2"] {
+                do {
+                    _ = try await edits.correct(corrected, name: "Ada", detail: value)
+                    expect(false, "unsafe edit rejected")
+                } catch LongTermMemoryError.invalidContent { expect(true, "unsafe edit rejected") }
+            }
+            expect(Set(try await edits.memories()) == Set([corrected, project]), "invalid edits leave both records untouched")
+            guard case let .memory(preference) = try await edits.commit(
+                .preference(name: "Morning", slot: .meetingTimePreference), requestID: request
+            ) else { fatalError("missing preference") }
+            let updated = try await edits.correct(preference, name: "Afternoon", detail: "Best time for meetings")
+            expect(updated.semanticSlot == .meetingTimePreference, "preference slot preserved")
+            guard case let .memory(travel) = try await edits.commit(
+                .temporalStay(place: "Bath", referenceDate: .now, timeZoneIdentifier: "UTC"), requestID: request
+            ) else { fatalError("missing short-lived memory") }
+            let temporary = try await edits.correct(travel, name: "Bristol", detail: "Staying here temporarily")
+            expect(temporary.expiresAt != nil && temporary.expiresAt == travel.expiresAt, "retention preserved")
+            try await edits.delete(id: corrected.id)
+            do {
+                _ = try await edits.correct(corrected, name: "Ada", detail: "Late edit")
+                expect(false, "deleted edit rejected")
+            } catch MemoryCorrectionError.changed { expect(true, "deleted edit rejected") }
+        }
+
         // 29–31: an actor-side barrier proves commit-boundary authorization.
         let barrier = DeterministicCommitBarrier()
         let gatedStore = LongTermMemoryStore(modelContainer: try container(), commitBarrier: barrier)
@@ -221,6 +267,73 @@ struct Step6BehavioralChecks {
             expect(migratedRecords.contains { $0.name == "Migrated Suzzme" }, "migration enables memory schema")
         }
         try? FileManager.default.removeItem(at: migrationURL)
+
+        // 26–38: Passive fact distillation & conversation learning checks (inspired by OpenJarvis FactExtractor)
+        let distiller = PassiveFactDistiller()
+        let artemisFacts = distiller.distill(userText: "I'm working on Project Artemis with the team.")
+        expect(artemisFacts.contains { $0.type == .project && $0.name == "Project Artemis" }, "passive project distillation")
+
+        let mainProjectFacts = distiller.distill(userText: "My main project is now Suzzme Companion.")
+        expect(mainProjectFacts.contains { $0.type == .project && $0.name == "Suzzme Companion" && $0.semanticSlot == .mainProject }, "passive main project distillation")
+
+        let meetingPrefFacts = distiller.distill(userText: "I usually prefer afternoon meetings since mornings are for deep work.")
+        expect(meetingPrefFacts.contains { $0.type == .preference && $0.name == "afternoon" && $0.semanticSlot == .meetingTimePreference }, "passive meeting preference distillation")
+
+        let teaFacts = distiller.distill(userText: "I usually prefer green tea over espresso.")
+        expect(teaFacts.contains { $0.type == .preference && $0.name == "green tea" }, "passive general preference distillation")
+
+        let allergyFacts = distiller.distill(userText: "I am allergic to peanuts, so please avoid those places.")
+        expect(allergyFacts.contains { $0.type == .preference && $0.name == "peanuts allergy" }, "passive dietary constraint distillation")
+
+        let managerFacts = distiller.distill(userText: "My manager is Sarah Jenkins, keep that in mind.")
+        expect(managerFacts.contains { $0.type == .person && $0.name == "Sarah Jenkins" && $0.detail == "Manager at work" }, "passive manager relationship distillation")
+
+        let placeFacts = distiller.distill(userText: "I live in Berlin right now.")
+        expect(placeFacts.contains { $0.type == .place && $0.name == "Berlin" }, "passive location distillation")
+
+        // Privacy and trivial gating
+        expect(distiller.distill(userText: "Remember my password is hunter242").isEmpty, "passive distillation rejects passwords")
+        expect(distiller.distill(userText: "My API key is sk-proj-9999999999").isEmpty, "passive distillation rejects API keys")
+        expect(distiller.distill(userText: "My verification code is 123456").isEmpty, "passive distillation rejects OTPs")
+        expect(distiller.distill(userText: "Thanks so much!").isEmpty, "passive distillation rejects trivial acknowledgments")
+        expect(distiller.distill(userText: "Okay").isEmpty, "passive distillation rejects single word replies")
+
+        // Store integration: conversation provenance & semantic slot superseding
+        let learnedStoreContainer = try container()
+        let learnedStore = LongTermMemoryStore(modelContainer: learnedStoreContainer)
+        let learnedRecord = try await learnedStore.recordLearnedFact(artemisFacts[0])
+        expect(learnedRecord?.provenance == .conversation, "learned fact gets conversation provenance")
+        expect(learnedRecord?.name == "Project Artemis", "learned fact stored with correct name")
+
+        // Duplicate learned fact updates without duplication
+        let duplicateLearned = try await learnedStore.recordLearnedFact(artemisFacts[0])
+        expect(duplicateLearned?.id == learnedRecord?.id, "duplicate learned fact updates existing record")
+
+        // Semantic slot conflict resolution
+        _ = try await learnedStore.recordLearnedFact(meetingPrefFacts[0])
+        var slotMemories = try await learnedStore.memories()
+        expect(slotMemories.contains { $0.semanticSlot == .meetingTimePreference && $0.name == "afternoon" }, "afternoon meeting preference saved")
+
+        let morningPref = SuzzmeDistilledFact(type: .preference, name: "morning", detail: "Prefers morning meetings", semanticSlot: .meetingTimePreference)
+        _ = try await learnedStore.recordLearnedFact(morningPref)
+        slotMemories = try await learnedStore.memories()
+        expect(slotMemories.filter { $0.semanticSlot == .meetingTimePreference && $0.isActive() }.count == 1, "only one active meeting preference slot")
+        expect(slotMemories.first { $0.semanticSlot == .meetingTimePreference && $0.isActive() }?.name == "morning", "superseded by morning preference")
+
+        // Explicit user memory cannot be overridden by conversation distillation
+        let explicitID = UUID()
+        await learnedStore.authorize(explicitID)
+        _ = try await learnedStore.commit(.remember(type: .preference, name: "matcha", detail: "Explicit user preference for ceremonial matcha"), requestID: explicitID)
+        let inferredMatcha = SuzzmeDistilledFact(type: .preference, name: "matcha", detail: "Prefers green tea bags")
+        _ = try await learnedStore.recordLearnedFact(inferredMatcha)
+        let matchaRecord = try await learnedStore.memories().first { $0.name == "matcha" }
+        expect(matchaRecord?.provenance == .userExplicit, "explicit user memory preserves userExplicit provenance")
+        expect(matchaRecord?.detail == "Explicit user preference for ceremonial matcha", "explicit user memory detail preserved against inferred facts")
+
+        // User deletion of learned memories
+        try await learnedStore.delete(id: learnedRecord!.id)
+        let afterDelete = try await learnedStore.memories()
+        expect(!afterDelete.contains { $0.id == learnedRecord!.id }, "learned memory can be deleted by user")
 
         print("Behavioral tests executed: \(executed)\nBehavioral tests passed: \(passed)\nBehavioral tests failed: 0\nRequired coverage status: PASS")
     }

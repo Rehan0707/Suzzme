@@ -21,11 +21,11 @@ contains() { rg -q -- "$2" "$1" }
 absent() { ! rg -q -- "$2" "$1"; }
 count_is() { [[ $(rg -o -- "$2" "$1" | wc -l | tr -d ' ') == "$3" ]]; }
 
-check "semantic background token" contains Suzzme/DesignSystem/Theme/SuzzmeTheme.swift Suzzme/DesignSystem/Components/SuzzmeMascotArtwork.swift 'backgroundPrimary'
-check "semantic intelligence token" contains Suzzme/DesignSystem/Theme/SuzzmeTheme.swift Suzzme/DesignSystem/Components/SuzzmeMascotArtwork.swift 'intelligencePrimary'
-check "spacing scale" contains Suzzme/DesignSystem/Theme/SuzzmeTheme.swift Suzzme/DesignSystem/Components/SuzzmeMascotArtwork.swift 'enum Spacing'
-check "radius scale" contains Suzzme/DesignSystem/Theme/SuzzmeTheme.swift Suzzme/DesignSystem/Components/SuzzmeMascotArtwork.swift 'enum Radius'
-check "motion scale" contains Suzzme/DesignSystem/Theme/SuzzmeTheme.swift Suzzme/DesignSystem/Components/SuzzmeMascotArtwork.swift 'enum Motion'
+check "semantic background token" contains Suzzme/DesignSystem/Theme/SuzzmeTheme.swift 'backgroundPrimary'
+check "semantic intelligence token" contains Suzzme/DesignSystem/Theme/SuzzmeTheme.swift 'intelligencePrimary'
+check "spacing scale" contains Suzzme/DesignSystem/Theme/SuzzmeTheme.swift 'enum Spacing'
+check "radius scale" contains Suzzme/DesignSystem/Theme/SuzzmeTheme.swift 'enum Radius'
+check "motion scale" contains Suzzme/DesignSystem/Theme/SuzzmeTheme.swift 'enum Motion'
 check "single reusable Face type" count_is Suzzme/DesignSystem/Components/SuzzmeFace.swift '^struct SuzzmeFace:' 1
 check "single reusable cloud companion type" count_is Suzzme/DesignSystem/Components/SuzzmeMascot.swift '^struct SuzzmeMascot:' 1
 check "Home uses shared cloud companion" contains Suzzme/Features/Home/HomeView.swift 'SuzzmeMascot'
@@ -56,9 +56,13 @@ check "Information distinguishes unavailable" contains Suzzme/Features/Sources/I
 check "Information UI hides external IDs" absent Suzzme/Features/Sources/InformationInspectionView.swift 'externalID'
 check "Information UI hides fingerprints" absent Suzzme/Features/Sources/InformationInspectionView.swift 'fingerprint'
 check "Information UI hides normalization internals" absent Suzzme/Features/Sources/InformationInspectionView.swift 'normalizationVersion'
-check "Settings has native groups" contains Suzzme/Platform/macOS/MacSettingsView.swift 'sidebarSection\("Intelligence"\)'
+check "Settings has native groups" contains Suzzme/Platform/macOS/MacSettingsView.swift 'sidebarSection\("Intelligence & privacy"\)'
 check "Integrations reachable in Settings" contains Suzzme/Platform/macOS/MacSettingsView.swift 'row\(\.integrations\)'
-check "Sources reachable in Settings" contains Suzzme/Platform/macOS/MacSettingsView.swift 'row\(\.sources\)'
+check "Sources reachable once in the Mac sidebar" count_is Suzzme/Platform/macOS/MacRootView.swift 'row\(\.sources\)' 1
+check "Mac route opens Sources" contains Suzzme/App/AppRouter.swift '^\s*SourcesView\(\)'
+check "Sources opens the knowledge catalog" contains Suzzme/Features/Sources/SourcesView.swift '^\s*KnowledgeSourcesPage\(\)'
+check "WhatsApp offers chat selection" contains Suzzme/Features/Sources/WhatsAppLocalView.swift 'SourceChatList\(chats:'
+check "iMessage offers chat selection" contains Suzzme/Features/Sources/SourcesView.swift 'SourceChatList\(chats:'
 check "Privacy controls are reachable" contains Suzzme/Features/Settings/SettingsDetailViews.swift 'struct PrivacyView'
 check "Voice selection is visible" contains Suzzme/Features/Settings/VoiceSettingsView.swift 'checkmark'
 check "onboarding has real permission requests" contains Suzzme/App/LaunchExperience.swift 'requestSourcePermission'

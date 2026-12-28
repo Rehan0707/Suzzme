@@ -60,7 +60,8 @@ with tempfile.TemporaryDirectory(prefix="suzzme-point-return-") as folder:
     source.write_text("import AppKit\nimport SwiftUI\nimport Observation\n" + cursor + "\n" + guidance + "\n" + fixture)
     command = ["xcrun", "swiftc", "-swift-version", "6", "-parse-as-library", "-disable-sandbox",
                "-module-cache-path", str(output / "ModuleCache"), "-framework", "AppKit", "-framework", "SwiftUI"]
-    for path in ["Suzzme/DesignSystem/Theme/SuzzmeTheme.swift", "Suzzme/Core/Models/SuzzmeAssistantState.swift",
+    for path in ["Suzzme/DesignSystem/Components/SuzzmeMascotArtwork.swift",
+                 "Suzzme/DesignSystem/Theme/SuzzmeTheme.swift", "Suzzme/Core/Models/SuzzmeAssistantState.swift",
                  "Suzzme/Core/Invocation/SuzzmePresenceTheme.swift", "Suzzme/Core/Invocation/AssistantPresentation.swift",
                  "Suzzme/Core/Models/SuzzmeItem.swift", "Suzzme/Core/Context/SuzzmeContextItem.swift",
                  "Suzzme/Core/Context/SuzzmeContextQuery.swift", "Suzzme/Core/Privacy/PrivacyEngine.swift",

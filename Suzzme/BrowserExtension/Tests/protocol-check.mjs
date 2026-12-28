@@ -43,7 +43,7 @@ const signature = await hmac(key, "fixture request");
 check(await verifyHmac(key, signature, "fixture request"), "authenticated request");
 check(!(await verifyHmac(key, signature, "changed request")), "changed request rejected");
 const manifest = JSON.parse(await readFile(new URL("../manifest.json", import.meta.url)));
-assert.deepEqual([...manifest.permissions].sort(), ["activeTab", "nativeMessaging", "storage"].sort()); checks += 1;
+assert.deepEqual([...manifest.permissions].sort(), ["activeTab", "alarms", "nativeMessaging", "scripting", "storage"].sort()); checks += 1;
 check(!manifest.host_permissions && !manifest.content_scripts && !manifest.externally_connectable, "no broad content access");
 check(manifest.incognito === "not_allowed", "private browsing disabled");
 
@@ -73,6 +73,7 @@ globalThis.chrome = {
     url: "https://github.com/owner/repo/issues/1?token=fixture#fixture", incognito: false}]; },
     onActivated: events("activated"), onUpdated: events("updated"), onRemoved: events("removed"), onReplaced: events("replaced")},
   windows: {onFocusChanged: events("focus")},
+  alarms: {onAlarm: events("alarm"), async create() {}},
   scripting: {async executeScript(options) {
     requestedMode = options.args[0];
     assert.deepEqual(options.target, {tabId: 1, frameIds: [0]}); checks += 1;

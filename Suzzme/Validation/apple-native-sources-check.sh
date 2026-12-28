@@ -26,6 +26,7 @@ xcrun swiftc -swift-version 6 -parse-as-library -framework SwiftData -framework 
   Suzzme/Core/Actions/ActionMutation.swift \
   Suzzme/Core/Connectors/AppleContextSources.swift \
   Suzzme/Core/Connectors/AppleContextPermissions.swift \
+  Suzzme/Core/Connectors/ContactNameResolver.swift \
   Suzzme/Core/Actions/EventKitCapabilities.swift \
   Suzzme/Core/Actions/ActionExecutionCoordinator.swift \
   Validation/Step8StoreDouble.swift \
@@ -47,6 +48,7 @@ xcrun swiftc -swift-version 6 -parse-as-library -framework SwiftData -framework 
   Suzzme/Core/Information/InformationModels.swift \
   Suzzme/Core/Information/SuzzmeSQLiteDB.swift \
   Suzzme/Core/Information/AppleNotesSource.swift \
+  Suzzme/Core/Information/UserSelectedMessageSource.swift \
   Suzzme/Core/Information/AppleMessagesSource.swift \
   Suzzme/Core/Information/InformationStore.swift \
   Suzzme/Core/Information/InformationEngine.swift \

@@ -2,7 +2,9 @@ import Foundation
 
 @main @MainActor struct LocalKnowledgeRuntime {
     static func main() async throws {
-        let output = URL(fileURLWithPath: CommandLine.arguments[1])
+        let output = CommandLine.arguments.count > 1
+            ? URL(fileURLWithPath: CommandLine.arguments[1])
+            : FileManager.default.temporaryDirectory.appendingPathComponent("LocalKnowledgeRuntimeOutput-\(UUID()).json")
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("SuzzmeKnowledgeRuntime-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
