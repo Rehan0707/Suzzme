@@ -59,21 +59,24 @@ struct SuzzmeMascot: View {
     @State private var wave: Double = 0
     @State private var speechPulse: CGFloat = 0
     @State private var greetingFinished = false
-    @State private var speakingFrames: SuzzmeMascotFrames?
-    @State private var poseStill: SuzzmeMascotFrames?
-    @State private var poseAnimation: SuzzmeMascotFrames?
+    @State private var poseArtwork: (name: String, still: SuzzmeMascotFrames, motion: SuzzmeMascotFrames?)?
 
     private var artworkColor: SuzzmeMascotColor {
         characterColor ?? SuzzmeMascotColor(rawValue: selectedColor) ?? .blue
     }
-    private var showsSpeakingArtwork: Bool { state == .speaking && motionEnabled && speakingFrames != nil }
+    private var showsSpeechFeedback: Bool { state == .speaking && motionEnabled }
+    private var showsListeningFeedback: Bool { state == .listening && motionEnabled }
     private var poseArtworkName: String? {
         if pose.greets { return "wave_\(artworkColor.rawValue)" }
         if pose.thinks { return "think_\(artworkColor.rawValue)" }
         if pose.sleeps { return "sleep_\(artworkColor.rawValue)" }
         return nil
     }
-    private var showsPoseArtwork: Bool { poseArtworkName != nil && poseStill != nil }
+    private var currentArtwork: (name: String, still: SuzzmeMascotFrames, motion: SuzzmeMascotFrames?)? {
+        guard let poseArtwork, poseArtwork.name == poseArtworkName else { return nil }
+        return poseArtwork
+    }
+    private var showsPoseArtwork: Bool { currentArtwork != nil }
 
     private var pose: SuzzmeMascotPose {
         .init(state: state, isGreeting: isGreeting && !greetingFinished, isSleeping: isSleeping)
@@ -87,12 +90,13 @@ struct SuzzmeMascot: View {
     // the view, leaving the original PNG and its alpha channel intact.
     private var artSize: CGFloat { displaySize * 1.22 }
     private var energy: CGFloat {
-        state == .listening && motionEnabled ? SuzzmeMascotPose.bounded(audioLevel) : 0
+        showsListeningFeedback ? SuzzmeMascotPose.bounded(audioLevel) : 0
     }
-    private var eyesClosed: CGFloat { pose.sleeps ? 1 : blink }
+    private var eyesClosed: CGFloat { pose.sleeps ? 1 : motionEnabled && state == .idle ? blink : 0 }
+    private var spokenFraction: CGFloat { showsSpeechFeedback ? SuzzmeMascotPose.bounded(speechProgress) : 0 }
     private var lift: CGFloat {
         guard motionEnabled else { return 0 }
-        return (pose.thinks ? -breath * 0.018 : -breath * 0.004) * displaySize
+        return -breath * 0.004 * displaySize
             - entrance * (state == .success ? 0.025 : 0.012) * displaySize
     }
 
@@ -126,11 +130,10 @@ struct SuzzmeMascot: View {
 
     private var character: some View {
         ZStack {
-            if showsSpeakingArtwork, let speakingFrames {
-                SuzzmeSpeakingArtwork(frames: speakingFrames, maskAsset: artworkColor.assetName)
-            } else if showsPoseArtwork, let poseStill, let firstFrame = poseStill.images.first {
-                if motionEnabled, let poseAnimation {
-                    SuzzmeAnimatedPoseArtwork(frames: poseAnimation, loops: pose.thinks)
+            if let currentArtwork, let firstFrame = currentArtwork.still.images.first {
+                if let poseAnimation = currentArtwork.motion {
+                    SuzzmeAnimatedPoseArtwork(frames: poseAnimation, allowsMotion: motionEnabled)
+                        .id(currentArtwork.name)
                 } else {
                     Image(decorative: firstFrame, scale: 1)
                         .resizable()
@@ -143,11 +146,11 @@ struct SuzzmeMascot: View {
                     .interpolation(.high)
                     .scaledToFit()
             }
-            if eyesClosed > 0, !showsSpeakingArtwork, !showsPoseArtwork {
+            if eyesClosed > 0, !showsPoseArtwork {
                 eyelid(center: CGPoint(x: 0.395, y: 0.494), right: false)
                 eyelid(center: CGPoint(x: 0.622, y: 0.479), right: true)
             }
-            if speechPulse > 0, state == .speaking, !showsSpeakingArtwork {
+            if showsSpeechFeedback {
                 // A small opening inside the original smile, driven only by
                 // actual word callbacks. Natural speech without word timing
                 // retains the smile and the existing truthful progress field.
@@ -173,34 +176,33 @@ struct SuzzmeMascot: View {
                height: showsPoseArtwork ? displaySize : artSize)
         .scaleEffect(motionEnabled ? 1 + breath * (pose.sleeps ? 0.006 : 0.009) + energy * 0.018 + entrance * 0.012 : 1)
         .offset(y: lift - (showsPoseArtwork ? 0 : displaySize * 0.022))
-        .rotationEffect(.degrees(motionEnabled ? (pose.greets ? entrance * -1.5 : state == .error ? -1 : 0) : 0))
+        .rotationEffect(.degrees(motionEnabled && pose.greets ? entrance * -1.5 : 0))
         .frame(width: displaySize, height: displaySize)
         .clipped()
-        .animation(motionEnabled ? .easeOut(duration: SuzzmeTheme.Motion.quick) : nil, value: energy)
+        .animation(showsListeningFeedback && energy > 0 ? .easeOut(duration: SuzzmeTheme.Motion.quick) : nil, value: energy)
+        .transaction { transaction in
+            if !motionEnabled || state == .awaitingConfirmation || state == .error {
+                transaction.animation = nil
+                transaction.disablesAnimations = true
+            }
+        }
         .onAppear { isVisible = true }
         .onDisappear { isVisible = false }
-        .task(id: "\(motionEnabled)-\(pose.sleeps)") { await breatheAndBlink() }
+        .task(id: motionEnabled && state == .idle && !pose.sleeps) { await breatheAndBlink() }
         .task(id: "\(state.rawValue)-\(isGreeting)-\(isSleeping)-\(motionEnabled)") { await enterPose() }
-        .task(id: "\(state.rawValue)-\(speechProgress)-\(motionEnabled)") { await articulateWord() }
-        .task(id: "\(state.rawValue)-\(artworkColor.rawValue)-\(motionEnabled)") {
-            guard !Task.isCancelled else { return }
-            speakingFrames = nil
-            guard state == .speaking, motionEnabled else { return }
-            let frames = await SuzzmeMascotAnimationCache.shared.frames(named: artworkColor.animationName)
-            guard !Task.isCancelled else { return }
-            speakingFrames = frames
-        }
+        .task(id: spokenFraction) { await articulateWord() }
         .task(id: "\(poseArtworkName ?? "idle")-\(motionEnabled)") {
-            poseStill = nil
-            poseAnimation = nil
-            guard let name = poseArtworkName, !Task.isCancelled else { return }
-            let still = await SuzzmeMascotAnimationCache.shared.frames(named: name, fileExtension: "png")
             guard !Task.isCancelled else { return }
-            poseStill = still
-            guard motionEnabled else { return }
-            let animated = await SuzzmeMascotAnimationCache.shared.frames(named: name)
+            guard let name = poseArtworkName else { poseArtwork = nil; return }
+            if currentArtwork == nil {
+                let still = await SuzzmeMascotAnimationCache.shared.frames(named: name, fileExtension: "png")
+                guard let still, !Task.isCancelled else { return }
+                poseArtwork = (name, still, nil)
+            }
+            guard motionEnabled, let artwork = currentArtwork, artwork.motion == nil else { return }
+            let motion = await SuzzmeMascotAnimationCache.shared.frames(named: name)
             guard !Task.isCancelled else { return }
-            poseAnimation = animated
+            poseArtwork = (name, artwork.still, motion)
         }
     }
 
@@ -233,17 +235,16 @@ struct SuzzmeMascot: View {
 
     private func breatheAndBlink() async {
         resetBreathing()
-        guard motionEnabled, !pose.sleeps else { return }
+        guard motionEnabled, state == .idle, !pose.sleeps else { return }
         do {
             // Sleep between native interpolations. No display-link polling or
             // subscriptions survive disappearance, inactive scenes or Minimal.
             while !Task.isCancelled {
-                let duration = pose.sleeps ? 3.8 : 2.8
+                let duration = 2.8
                 withAnimation(.easeInOut(duration: duration)) { breath = 1 }
                 try await Task.sleep(for: .seconds(duration))
                 withAnimation(.easeInOut(duration: duration)) { breath = 0 }
                 try await Task.sleep(for: .seconds(duration))
-                guard !pose.sleeps else { continue }
                 withAnimation(.easeOut(duration: 0.08)) { blink = 1 }
                 try await Task.sleep(for: .milliseconds(110))
                 withAnimation(.easeIn(duration: 0.12)) { blink = 0 }
@@ -276,24 +277,26 @@ struct SuzzmeMascot: View {
                 }
                 // Give the supplied wave sequence time to finish before
                 // returning to the neutral idle artwork.
-                try await Task.sleep(for: .seconds(max((poseAnimation?.duration ?? 3.24) - 0.88, 0)))
+                try await Task.sleep(for: .seconds(max((currentArtwork?.motion?.duration ?? 3.24) - 0.88, 0)))
                 greetingFinished = true
             } else {
-                try await Task.sleep(for: .milliseconds(400))
+                try await Task.sleep(for: .seconds(SuzzmeTheme.Motion.standard))
             }
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: SuzzmeTheme.Motion.calm)) { entrance = 0 }
+            withAnimation(.easeOut(duration: pose.greets ? SuzzmeTheme.Motion.calm : SuzzmeTheme.Motion.quick)) { entrance = 0 }
         } catch { /* A newer state owns the pose. */ }
     }
 
     private func articulateWord() async {
-        speechPulse = 0
-        guard motionEnabled, state == .speaking, speechProgress.isFinite,
-              speechProgress > 0, speechProgress < 1 else { return }
-        withAnimation(.easeOut(duration: 0.06)) { speechPulse = 1 }
-        do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+        guard spokenFraction > 0, spokenFraction < 1 else {
+            withAnimation(nil) { speechPulse = 0 }
+            return
+        }
+        let openingDuration = SuzzmeTheme.Motion.quick / 3
+        withAnimation(.easeOut(duration: openingDuration)) { speechPulse = 1 }
+        do { try await Task.sleep(for: .seconds(openingDuration)) } catch { return }
         guard !Task.isCancelled else { return }
-        withAnimation(.easeOut(duration: 0.1)) { speechPulse = 0 }
+        withAnimation(.easeOut(duration: SuzzmeTheme.Motion.quick - openingDuration)) { speechPulse = 0 }
     }
 }
 

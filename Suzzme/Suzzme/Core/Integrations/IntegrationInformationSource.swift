@@ -15,13 +15,17 @@ struct IntegrationInformationSource: InformationSource {
         }
         guard let accountSnapshot else { return .temporarilyUnavailable }
         let available = accountSnapshot.filter {
-            !$0.summaryResourceURLs.isEmpty || ProviderReadRecipe.find($0.service) != nil || !$0.allowedRepositories.isEmpty
+            !$0.summaryResourceURLs.isEmpty || ProviderReadRecipe.find($0.service) != nil
         }
         guard !available.isEmpty else { return .permissionRequired }
         return available.contains { $0.state == .ready } ? .healthy : .authorizationExpired
     }
 
     func fetch(now: Date, checkpoint: Date?) async throws -> InformationBatch {
+        try await fetchForBriefing(now: now, checkpoint: checkpoint, cutoff: now, calendar: .current)
+    }
+
+    func fetchForBriefing(now: Date, checkpoint: Date?, cutoff: Date, calendar: Calendar) async throws -> InformationBatch {
         let accountSnapshot = try? await gateway.snapshot()
         let accounts = (accountSnapshot ?? []).filter {
             !$0.summaryResourceURLs.isEmpty || ProviderReadRecipe.find($0.service) != nil
@@ -99,11 +103,17 @@ struct IntegrationInformationSource: InformationSource {
             }
         }
         for supplemental in supplementals {
-            guard await supplemental.authorization() == .healthy else { continue }
+            let status = await supplemental.authorization()
+            guard status == .healthy else {
+                if status != .permissionRequired && status != .disabled { complete = false }
+                continue
+            }
             attempted += 1
             do {
-                let batch = try await supplemental.fetch(now: now, checkpoint: checkpoint)
-                observations.append(contentsOf: batch.observations); complete = complete && batch.complete; successful = true
+                let batch = try await supplemental.fetchForBriefing(now: now, checkpoint: checkpoint, cutoff: cutoff, calendar: calendar)
+                observations.append(contentsOf: batch.observations)
+                complete = complete && batch.complete && !batch.coverageLimited
+                successful = true
             } catch is CancellationError { throw CancellationError() }
             catch { complete = false }
         }
@@ -111,12 +121,16 @@ struct IntegrationInformationSource: InformationSource {
         if observations.isEmpty, !successful { throw InformationError.unavailable }
         // A selected-resource snapshot cannot prove deletion of unrelated or
         // previously selected resources. Revocation is checked per record below.
-        return .init(observations: observations, complete: complete,
-                     window: .init(start: now.addingTimeInterval(-86400), end: now.addingTimeInterval(86400)))
+        return .init(observations: observations, complete: false,
+                     window: .init(start: now.addingTimeInterval(-86400), end: now.addingTimeInterval(86400)),
+                     coverageLimited: !complete)
     }
 
-    func fetchForBriefing(now: Date, checkpoint: Date?, cutoff: Date, calendar: Calendar) async throws -> InformationBatch {
-        try await fetch(now: now, checkpoint: checkpoint)
+    func permitsSavedReference(_ reference: String) async -> Bool? {
+        for source in supplementals {
+            if let allowed = await source.permitsSavedReference(reference) { return allowed }
+        }
+        return nil
     }
 
     func permits(_ event: InformationEvent, now: Date) async -> Bool {
@@ -126,8 +140,9 @@ struct IntegrationInformationSource: InformationSource {
         guard let accounts = try? await gateway.snapshot() else { return false }
         return accounts.contains { account in
             guard account.state == .ready else { return false }
-            if event.externalID.hasPrefix(Self.prefix(accountID: account.id)) {
-                return true
+            if let recipe = ProviderReadRecipe.find(account.service), account.summaryResourceURLs.isEmpty {
+                let recipePrefix = Self.prefix(accountID: account.id) + recipe.id.rawValue + ":"
+                if event.externalID.hasPrefix(recipePrefix) { return true }
             }
             return account.summaryResourceURLs.contains {
                 Self.externalID(account: account, url: $0) == event.externalID && IntegrationSummaryPolicy.permits($0, account: account)

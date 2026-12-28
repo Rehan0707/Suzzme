@@ -106,7 +106,9 @@ struct MemoryView: View {
                                         Text(memory.detail).font(.subheadline).foregroundStyle(SuzzmeTheme.textSecondary)
                                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                                             .fixedSize(horizontal: false, vertical: true)
-                                        Text(memory.provenance.humanDescription).font(.caption).foregroundStyle(SuzzmeTheme.textSecondary)
+                                        Text(memory.provenance.humanDescription)
+                                            .font(SuzzmeTheme.Typography.metadata)
+                                            .foregroundStyle(SuzzmeTheme.textSecondary)
                                             .fixedSize(horizontal: false, vertical: true)
                                     }
                                 }
@@ -151,7 +153,7 @@ struct MemoryView: View {
         .task { await reload() }
         .refreshable { await reload() }
         .toolbar { Button("Remember something", systemImage: "plus") { showsConversation = true }.accessibilityLabel("Remember something with Suzzme") }
-        .sheet(isPresented: $showsConversation, onDismiss: { Task { await reload() } }) {
+        .suzzmeConversationPresentation(isPresented: $showsConversation, onDismiss: { Task { await reload() } }) {
             AskSuzzmeView(focusInput: true).frame(minWidth: 300, minHeight: 420)
         }
         .confirmationDialog("Delete all Suzzme Memory?", isPresented: $confirmClear, titleVisibility: .visible) {
@@ -233,7 +235,7 @@ private struct MemoryDetailView: View {
         }
         .suzzmeReadableList()
         .navigationTitle(memory.name)
-        .sheet(isPresented: $showsConversation, onDismiss: {
+        .suzzmeConversationPresentation(isPresented: $showsConversation, onDismiss: {
             Task { await onForgotten() }
             dismiss()
         }) {

@@ -93,7 +93,15 @@ struct EventKitCalendarCapability: SuzzmeCapability {
         if plan.operation == .create {
             action.calendarIdentifier = try eventCalendar(id: action.calendarIdentifier, store: EKEventStore()).calendarIdentifier
         } else {
-            let matches = try await CalendarContextSource().actionTargets(named: action.title, on: action.targetDay)
+            let source = CalendarContextSource()
+            let matches: [SuzzmeContextItem]
+            if action.requiresFreeSlot == true, let identifier = action.targetIdentifier {
+                guard let target = try await source.actionTarget(identifier: identifier),
+                      target.metadata["fingerprint"] == action.expectedFingerprint else { throw SuzzmeCapabilityError.targetChanged }
+                matches = [target]
+            } else {
+                matches = try await source.actionTargets(named: action.title, on: action.targetDay)
+            }
             guard !matches.isEmpty else { throw SuzzmeCapabilityError.targetMissing }
             guard matches.count == 1, let target = matches.first else { throw SuzzmeCapabilityError.ambiguousTargets(matches.map { $0.content + ($0.metadata["start"].map { " at " + $0 } ?? "") }) }
             guard target.metadata["recurring"] == "false", target.metadata["attendees"] == "false", target.metadata["allDay"] == "false" else { throw SuzzmeCapabilityError.unsupported }
@@ -165,7 +173,7 @@ private final class EventKitActionStore: SuzzmeActionStore {
             return .init(identifier: identifier, calendarIdentifier: value.calendar.calendarIdentifier, title: value.title ?? "", dueDate: value.dueDateComponents?.date, startDate: nil, endDate: nil, completed: value.isCompleted, fingerprint: SuzzmeEventKitFingerprint.reminder(value), writable: value.calendar.allowsContentModifications, recurring: value.hasRecurrenceRules, externalParticipants: false, allDay: false)
         }
         guard let value = store.event(withIdentifier: identifier) else { return nil }
-        return .init(identifier: identifier, calendarIdentifier: value.calendar.calendarIdentifier, title: value.title ?? "", dueDate: nil, startDate: value.startDate, endDate: value.endDate, completed: false, fingerprint: SuzzmeEventKitFingerprint.event(value), writable: value.calendar.allowsContentModifications, recurring: value.hasRecurrenceRules, externalParticipants: value.hasAttendees, allDay: value.isAllDay)
+        return .init(identifier: identifier, calendarIdentifier: value.calendar.calendarIdentifier, title: value.title ?? "", dueDate: nil, startDate: value.startDate, endDate: value.endDate, completed: false, fingerprint: SuzzmeEventKitFingerprint.event(value), writable: value.calendar.allowsContentModifications, recurring: value.hasRecurrenceRules || value.isDetached, externalParticipants: value.hasAttendees, allDay: value.isAllDay)
     }
     func write(_ plan: SuzzmeActionPlan) throws -> String {
         switch plan.payload {
@@ -212,6 +220,18 @@ private final class EventKitActionStore: SuzzmeActionStore {
                 try store.remove(value, span: .thisEvent, commit: true); return identifier
             }
             guard let start = action.startDate, let end = action.endDate, end > start else { throw SuzzmeCapabilityError.malformedPlan }
+            if action.requiresFreeSlot == true {
+                let predicate = store.predicateForEvents(withStart: start, end: end, calendars: nil)
+                let slot = DateInterval(start: start, end: end)
+                let blocked = store.events(matching: predicate).contains {
+                    SuzzmeActionPolicy.blocksSlot(slot, moving: action.targetIdentifier, eventID: $0.eventIdentifier,
+                                                  start: $0.startDate, end: $0.endDate, cancelled: $0.status == .canceled,
+                                                  free: $0.availability == .free)
+                }
+                guard !blocked, start > .now, plan.operation == .create || value.startDate > .now else {
+                    throw SuzzmeCapabilityError.slotUnavailable
+                }
+            }
             value.title = action.title; value.calendar = calendar; value.startDate = start; value.endDate = end
             try store.save(value, span: .thisEvent, commit: true)
             guard let identifier = value.eventIdentifier else { throw SuzzmeCapabilityError.verificationFailed }

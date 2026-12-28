@@ -1,5 +1,14 @@
 import Foundation
 
+private let _autoRegisterDayPlannerWithRouter: Void = {
+    IntelligenceRouter.focusProposalProvider = { entries, now in
+        let timeline = DayPlannerEngine.analyze(entries: entries, now: now)
+        return timeline.proposedFocusBlocks.first.map { block in
+            "Recommended focus window: \(block.windowDescription) for deep work on active commitments."
+        }
+    }
+}()
+
 /// Structured focus block proposal for the user's day plan.
 struct ProposedFocusBlock: Identifiable, Sendable, Equatable {
     let id: UUID
@@ -67,9 +76,11 @@ enum DayPlannerEngine {
     static func analyze(
         entries: [DailyContextEntry],
         now: Date = .now,
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        includeFocusWindows: Bool = true
     ) -> DayScheduleTimeline {
         let formatter = DateFormatter()
+        formatter.timeZone = calendar.timeZone
         formatter.timeStyle = .short
         formatter.dateStyle = .none
 
@@ -83,8 +94,14 @@ enum DayPlannerEngine {
         }.sorted { $0.start < $1.start }
 
         // 2. Extract active pending tasks from reminders, connected apps, and messages
-        let pending = entries.filter {
-            ($0.kind == .reminder || $0.kind == .deadline || $0.kind == .information) && $0.state == .active
+        let pending = entries.filter { entry in
+            guard entry.state == .active else { return false }
+            if entry.kind == .reminder || entry.kind == .deadline || entry.kind == .commitment { return true }
+            guard entry.kind == .information else { return false }
+            if entry.entities.contains("form-request") || entry.entities.contains(where: { ConversationCue(rawValue: $0) != nil }) { return true }
+            let text = (entry.title + " " + entry.summary).lowercased()
+            if entry.source == "notes", ["prepare ", "todo:", "to-do:", "focus time:"].contains(where: text.contains) { return true }
+            return ["action required", "please review", "reply by", "due today"].contains(where: text.contains)
         }
 
         // 3. Define today's search bounds for focus time
@@ -130,6 +147,9 @@ enum DayPlannerEngine {
         var proposedBlocks: [ProposedFocusBlock] = []
         let topTaskTitles = Array(pending.prefix(3).map(\.title))
 
+        // A view without recent Calendar access may still show a priority,
+        // but it cannot infer free time from a missing schedule.
+        if !includeFocusWindows { freeWindows.removeAll() }
         for window in freeWindows {
             guard proposedBlocks.count < 2 else { break }
             let durationMinutes = Int(window.duration / 60)
@@ -230,16 +250,23 @@ enum DayPlannerEngine {
 
         var bestEntry: DailyContextEntry?
         var bestScore = -1
+        var bestReason = ""
 
         for task in pending {
             var score = 10
             let lowerTitle = task.title.lowercased()
             let lowerSummary = task.summary.lowercased()
 
-            // 1. Due today / upcoming deadline
-            if let due = task.effectiveAt ?? task.effectiveUntil {
+            let cue = task.entities.compactMap(ConversationCue.init(rawValue:)).first
+            var reason = cue?.suggestion ?? "This task is still open."
+            if task.kind == .information {
+                score += 35
+                if task.source == "notes" { reason = "Your notes identify work to prepare." }
+                else if cue == nil { reason = "This update may need a response. Check the original before acting." }
+            } else if let due = task.effectiveAt {
                 if calendar.isDate(due, inSameDayAs: now) || due <= now.addingTimeInterval(24 * 3600) {
                     score += 100
+                    reason = due < now ? "This task is overdue." : "This task is due within 24 hours."
                 }
             }
             if task.kind == .deadline {
@@ -265,21 +292,21 @@ enum DayPlannerEngine {
             default: score += 15
             }
 
-            // 4. Meeting alignment
-            for (_, start, _) in todayEvents {
-                if calendar.isDate(start, inSameDayAs: now) {
-                    let taskWords = Set(lowerTitle.split(whereSeparator: { !$0.isLetter }).map(String.init))
-                    let eventWords = Set(task.source.split(whereSeparator: { !$0.isLetter }).map(String.init))
-                    if !taskWords.isDisjoint(with: eventWords) && taskWords.count > 1 {
-                        score += 60
-                        break
-                    }
+            // Match the actual upcoming meeting, never the provider name.
+            let work = PreparedDayEntry(source: task.source, title: task.title, date: nil)
+            for (meeting, start, _) in todayEvents where start > now {
+                let event = PreparedDayEntry(source: meeting.source, title: meeting.title, date: start)
+                if let group = PreparedDayEntry.groups([work, event]).first {
+                    score += 60
+                    reason += " An upcoming meeting also mentions " + group.name + "."
+                    break
                 }
             }
 
             if score > bestScore {
                 bestScore = score
                 bestEntry = task
+                bestReason = reason
             }
         }
 
@@ -296,12 +323,9 @@ enum DayPlannerEngine {
             }
 
             let blockMinutes = firstFreeBlock?.durationMinutes ?? 45
-            let reason: String
-            if let firstFreeBlock {
-                reason = "Key commitment with a recommended \(blockMinutes)-minute focus window from \(firstFreeBlock.windowDescription)."
-            } else {
-                reason = "Important commitment to tackle today among your active tasks."
-            }
+            let reason = bestReason + (firstFreeBlock.map {
+                " You have a \(blockMinutes)-minute opening \($0.windowDescription)."
+            } ?? "")
 
             return DailyFocusObjective(
                 title: task.title,
@@ -315,6 +339,7 @@ enum DayPlannerEngine {
 
         // Fallback: If no urgent tasks exist, check if there is an important meeting today
         let significantMeetings = todayEvents.filter { event in
+            guard event.start > now else { return false }
             let lower = event.entry.title.lowercased()
             return lower.contains("review") || lower.contains("presentation") || lower.contains("sync")
                 || lower.contains("demo") || lower.contains("interview") || lower.contains("board") || lower.contains("client")
@@ -349,7 +374,7 @@ enum DayPlannerEngine {
         now: Date = .now
     ) -> String {
         let hour = Calendar.current.component(.hour, from: now)
-        let timeGreeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening"
+        let timeGreeting = (hour >= 5 && hour < 12) ? "Good morning" : (hour >= 12 && hour < 17) ? "Good afternoon" : "Good evening"
         let name = profileName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let greeting = name.isEmpty ? "\(timeGreeting)." : "\(timeGreeting), \(name)."
 

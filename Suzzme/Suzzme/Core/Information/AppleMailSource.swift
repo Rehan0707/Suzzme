@@ -4,41 +4,20 @@ import Foundation
 /// Queries recent messages safely using bounded AppleScript with strict timeouts,
 /// zero server proxies, and complete on-device privacy.
 struct AppleMailSource: InformationSource {
+    private static let localID = "suzzme:on-my-mac"
+    static let selectionKey = "suzzme.mail.selectedAccounts"
+    static var selectedAccounts: Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: selectionKey) ?? [])
+    }
+
     let id: InformationSourceID = .mail
+    var summarize: (@Sendable (String) async throws -> SuzzmeGroundedSummary)? = nil
 
     func authorization() async -> InformationHealthState {
         #if os(macOS)
-        return await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let checkScript = """
-                with timeout of 2 seconds
-                    try
-                        tell application "Mail"
-                            set c to count of inboxes
-                            return "ok"
-                        end tell
-                    on error errMsg
-                        return "error: " & errMsg
-                    end try
-                end timeout
-                """
-                if let script = NSAppleScript(source: checkScript) {
-                    var errorDict: NSDictionary?
-                    let res = script.executeAndReturnError(&errorDict)
-                    let text = res.stringValue ?? ""
-                    if text == "ok" {
-                        continuation.resume(returning: .healthy)
-                    } else if text.contains("-1743") || text.contains("Not authorized") {
-                        continuation.resume(returning: .permissionDenied)
-                    } else {
-                        // Mail may be closed or starting up
-                        continuation.resume(returning: .healthy)
-                    }
-                } else {
-                    continuation.resume(returning: .unsupported)
-                }
-            }
-        }
+        do { _ = try await accounts(); return .healthy }
+        catch InformationError.permissionDenied { return .permissionDenied }
+        catch { return .temporarilyUnavailable }
         #else
         return .unsupported
         #endif
@@ -47,10 +26,28 @@ struct AppleMailSource: InformationSource {
     func fetch(now: Date, checkpoint: Date?) async throws -> InformationBatch {
         let window = DateInterval(start: now.addingTimeInterval(-7 * 86400), end: now)
         #if os(macOS)
-        let observations = try await fetchInboxMessages(since: window.start, now: now)
+        var observations = try await fetchInboxMessages(now: now)
+        if let summarize {
+            for index in observations.indices.prefix(4) {
+                try Task.checkCancellation()
+                let original = observations[index]
+                let excerpt = original.privateNotes
+                guard !excerpt.isEmpty,
+                      PrivacyEngine().classify(excerpt).policy != .neverProcess else { continue }
+                guard let result = try? await summarize("Email content excerpt: " + excerpt),
+                      result.usedOnDeviceModel, !result.text.isEmpty,
+                      PrivacyEngine().classify(result.text).policy != .neverProcess else { continue }
+                observations[index] = InformationObservation(
+                    externalID: original.externalID,
+                    title: "Email · " + String(result.text.prefix(240)),
+                    entities: original.entities.filter { $0 != "email-subject-only" && !$0.hasPrefix(MailOrderDate.entityPrefix) } + ["email-body-summary", "email-body-excerpt"]
+                        + (MailOrderDate.extract(from: excerpt, receivedAt: original.modifiedAt).map { [$0.entity] } ?? []),
+                    modifiedAt: original.modifiedAt, effectiveAt: original.effectiveAt, kindHint: original.kindHint)
+            }
+        }
         return InformationBatch(
             observations: observations,
-            complete: true,
+            complete: false,
             window: window,
             validatedExternalIDs: observations.map(\.externalID)
         )
@@ -60,25 +57,90 @@ struct AppleMailSource: InformationSource {
     }
 
     func permits(_ event: InformationEvent, now: Date) async -> Bool {
-        event.externalID.hasPrefix("applemail:")
+        let parts = event.externalID.split(separator: ":", maxSplits: 2)
+        return parts.count == 3 && parts[0] == "applemail" && Self.selectedAccounts.contains(String(parts[1]))
     }
 
     #if os(macOS)
-    private func fetchInboxMessages(since startDate: Date, now: Date) async throws -> [InformationObservation] {
+    struct Account: Identifiable, Sendable {
+        let id: String
+        let name: String
+    }
+
+    func accounts() async throws -> [Account] {
         try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let result = try Self.run("""
+                        with timeout of 5 seconds
+                            tell application "Mail"
+                                set rows to {}
+                                repeat with a in (every account whose enabled is true)
+                                    set end of rows to {(id of a as text), (name of a as text)}
+                                end repeat
+                                if (count of every mailbox) > 0 then set end of rows to {"\(Self.localID)", "On My Mac"}
+                                return rows
+                            end tell
+                        end timeout
+                        """)
+                    let accounts = (0..<result.numberOfItems).compactMap { index -> Account? in
+                        guard let row = result.atIndex(index + 1),
+                              let id = row.atIndex(1)?.stringValue, !id.isEmpty,
+                              let name = row.atIndex(2)?.stringValue else { return nil }
+                        return Account(id: Data(id.utf8).base64EncodedString(), name: name)
+                    }
+                    continuation.resume(returning: accounts)
+                } catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+
+    private static func run(_ source: String) throws -> NSAppleEventDescriptor {
+        guard let script = NSAppleScript(source: source) else { throw InformationError.unavailable }
+        var error: NSDictionary?
+        let result = script.executeAndReturnError(&error)
+        if let error {
+            if (error[NSAppleScript.errorNumber] as? NSNumber)?.intValue == -1743 {
+                throw InformationError.permissionDenied
+            }
+            throw InformationError.unavailable
+        }
+        return result
+    }
+
+    private func fetchInboxMessages(now: Date) async throws -> [InformationObservation] {
+        let allowed = try await accounts().filter { Self.selectedAccounts.contains($0.id) }
+        guard !allowed.isEmpty else { return [] }
+        let identifiers = allowed.compactMap { Data(base64Encoded: $0.id) }
+            .compactMap { String(data: $0, encoding: .utf8) }
+            .filter { !$0.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) }
+            .map { "\"" + $0.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
+            .joined(separator: ", ")
+        return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let fetchScript = """
                 with timeout of 4 seconds
-                    try
                         tell application "Mail"
                             set msgList to {}
-                            set ibox to inbox
-                            set msgs to (messages of ibox whose date received > ((current date) - 7 * days))
+                            set totalCount to 0
+                            repeat with accountID in {\(identifiers)}
+                            if totalCount is greater than or equal to 100 then exit repeat
+                            set currentAccountID to contents of accountID
+                            if currentAccountID is "\(Self.localID)" then
+                                set boxes to every mailbox
+                            else
+                                set selectedAccount to first account whose id is currentAccountID
+                                set boxes to {mailbox "INBOX" of selectedAccount}
+                            end if
                             set maxCount to 25
                             set currentCount to 0
+                            repeat with ibox in boxes
+                            if currentCount is greater than or equal to maxCount or totalCount is greater than or equal to 100 then exit repeat
+                            set msgs to (messages of ibox whose date received > ((current date) - 7 * days))
                             repeat with m in msgs
+                                if currentCount is greater than or equal to maxCount or totalCount is greater than or equal to 100 then exit repeat
                                 set currentCount to currentCount + 1
-                                if currentCount > maxCount then exit repeat
+                                set totalCount to totalCount + 1
                                 
                                 set mId to ""
                                 try
@@ -120,52 +182,33 @@ struct AppleMailSource: InformationSource {
                                     end if
                                 end try
                                 
-                                set end of msgList to mId & ":::||:::" & mSub & ":::||:::" & mSender & ":::||:::" & mDate & ":::||:::" & (mRead as string) & ":::||:::" & mSnippet
+                                set end of msgList to {(contents of accountID), mId, mSub, mSender, mDate, (mRead as string), mSnippet}
+                            end repeat
+                            end repeat
                             end repeat
                             return msgList
                         end tell
-                    on error errMsg
-                        return "ERROR: " & errMsg
-                    end try
                 end timeout
                 """
 
-                guard let script = NSAppleScript(source: fetchScript) else {
-                    continuation.resume(returning: [])
-                    return
-                }
-
-                var errorDict: NSDictionary?
-                let descriptor = script.executeAndReturnError(&errorDict)
-                if let error = errorDict {
-                    let errMessage = error[NSAppleScript.errorMessage] as? String ?? "AppleScript error"
-                    // If timeout or temporarily busy, return empty rather than failing the whole cycle
-                    continuation.resume(returning: [])
-                    return
-                }
-
-                if descriptor.numberOfItems == 0 {
-                    let singleStr = descriptor.stringValue ?? ""
-                    if singleStr.hasPrefix("ERROR:") {
-                        continuation.resume(returning: [])
-                        return
-                    }
-                }
+                let descriptor: NSAppleEventDescriptor
+                do { descriptor = try Self.run(fetchScript) }
+                catch { continuation.resume(throwing: error); return }
 
                 var results: [InformationObservation] = []
                 let isoFormatter = ISO8601DateFormatter()
 
                 for i in 1...max(1, descriptor.numberOfItems) {
-                    guard let item = descriptor.atIndex(i)?.stringValue else { continue }
-                    let parts = item.components(separatedBy: ":::||:::")
-                    guard parts.count >= 5 else { continue }
-
-                    let rawID = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
-                    let subject = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
-                    let sender = parts[2].trimmingCharacters(in: .whitespacesAndNewlines)
-                    let dateStr = parts[3].trimmingCharacters(in: .whitespacesAndNewlines)
-                    let isRead = parts[4].trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "true"
-                    let snippet = parts.count > 5 ? parts[5].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                    guard let item = descriptor.atIndex(i), item.numberOfItems == 7,
+                          let accountID = item.atIndex(1)?.stringValue else { continue }
+                    let scope = Data(accountID.utf8).base64EncodedString()
+                    guard Self.selectedAccounts.contains(scope) else { continue }
+                    let rawID = item.atIndex(2)?.stringValue ?? ""
+                    let subject = item.atIndex(3)?.stringValue ?? ""
+                    let sender = item.atIndex(4)?.stringValue ?? ""
+                    let dateStr = item.atIndex(5)?.stringValue ?? ""
+                    let isRead = item.atIndex(6)?.stringValue == "true"
+                    let snippet = item.atIndex(7)?.stringValue ?? ""
 
                     guard !subject.isEmpty || !snippet.isEmpty else { continue }
 
@@ -188,10 +231,10 @@ struct AppleMailSource: InformationSource {
                     let title = "\(prefix)\(senderName): \(cleanSubject.isEmpty ? "No Subject" : cleanSubject)"
 
                     results.append(InformationObservation(
-                        externalID: "applemail:" + (rawID.isEmpty ? UUID().uuidString : rawID),
+                        externalID: "applemail:\(scope):" + (rawID.isEmpty ? UUID().uuidString : rawID),
                         title: title,
                         privateNotes: String(snippet.prefix(300)),
-                        entities: [senderName],
+                        entities: [senderName, "email-subject-only"],
                         modifiedAt: date,
                         effectiveAt: date,
                         kindHint: .emailUpdate
@@ -213,10 +256,14 @@ struct AppleMailSource: InformationSource {
                 return String(name.prefix(60))
             }
         }
+        let resolved = ContactNameResolver.shared.resolve(email: trimmed)
+        if !resolved.isEmpty && resolved != trimmed {
+            return String(resolved.prefix(60))
+        }
         if trimmed.contains("@") {
             let parts = trimmed.components(separatedBy: "@")
             if let first = parts.first, !first.isEmpty {
-                return first
+                return String(first.capitalized.prefix(60))
             }
         }
         return String(trimmed.prefix(60))

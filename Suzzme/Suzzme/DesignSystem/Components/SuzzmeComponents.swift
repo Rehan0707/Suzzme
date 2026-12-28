@@ -1,30 +1,16 @@
 import SwiftUI
 
 struct SuzzmeCard<Content: View>: View {
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.colorSchemeContrast) private var contrast
     var highlighted = false
     @ViewBuilder var content: Content
-
-    private var outline: Color {
-        if contrast == .increased { return SuzzmeTheme.textSecondary }
-        return highlighted
-            ? SuzzmeTheme.intelligencePrimary.opacity(0.18)
-            : SuzzmeTheme.separator.opacity(contrast == .increased ? 1 : colorScheme == .dark ? 0.55 : 0.42)
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.medium) {
             content
         }
-        .padding(SuzzmeTheme.Layout.compactInset)
+        .padding(SuzzmeTheme.Spacing.medium)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(highlighted ? SuzzmeTheme.intelligenceSurface : SuzzmeTheme.backgroundSecondary,
-                    in: RoundedRectangle(cornerRadius: SuzzmeTheme.cornerRadius, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: SuzzmeTheme.cornerRadius, style: .continuous)
-                .strokeBorder(outline, lineWidth: contrast == .increased ? 2 : SuzzmeTheme.hairline)
-        }
+        .suzzmeContentSurface(tint: highlighted ? SuzzmeTheme.intelligencePrimary : nil)
     }
 }
 
@@ -45,7 +31,7 @@ struct SuzzmeScreenIntroduction: View {
     var body: some View {
         VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.small) {
             Text(title)
-                .font(.title2.weight(.semibold))
+                .font(SuzzmeTheme.Typography.title)
                 .accessibilityAddTraits(.isHeader)
             Text(message)
                 .font(.subheadline)
@@ -62,8 +48,10 @@ struct SuzzmeEyebrow: View {
 
     var body: some View {
         Label(title, systemImage: symbol)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
+            .font(SuzzmeTheme.Typography.metadata)
+            .tracking(SuzzmeTheme.Typography.metadataTracking)
+            .textCase(.uppercase)
+            .foregroundStyle(SuzzmeTheme.textSecondary)
             .labelStyle(.titleAndIcon)
             .imageScale(.small)
     }
@@ -128,7 +116,7 @@ struct SuzzmeEmptyState: View {
                 }
                 .accessibilityHidden(true)
             Text(title)
-                .font(.title2.weight(.semibold))
+                .font(SuzzmeTheme.Typography.title)
                 .accessibilityAddTraits(.isHeader)
             Text(message)
                 .font(.body)
@@ -213,4 +201,24 @@ private struct SuzzmeProminentContrast: ViewModifier {
 
 extension View {
     func suzzmeProminentContrast() -> some View { modifier(SuzzmeProminentContrast()) }
+}
+
+
+// Source and workspace actions share a quiet, responsive interaction surface.
+struct SuzzmeWorkspaceButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background {
+                Capsule().fill(SuzzmeTheme.controlFill.opacity(
+                    isEnabled && (hovered || configuration.isPressed) ? 1 : 0))
+            }
+            .scaleEffect(configuration.isPressed && isEnabled && !reduceMotion ? 0.98 : 1)
+            .animation(SuzzmeTheme.Motion.feedback(reduceMotion: reduceMotion), value: configuration.isPressed)
+            .animation(SuzzmeTheme.Motion.feedback(reduceMotion: reduceMotion), value: hovered)
+            .onHover { hovered = $0 }
+    }
 }

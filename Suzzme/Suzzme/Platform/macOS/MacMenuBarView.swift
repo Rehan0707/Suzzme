@@ -86,6 +86,16 @@ struct MacMenuBarView: View {
                                 get: { environment.invocation.cursorCompanionEnabled },
                                 set: { environment.invocation.cursorCompanionEnabled = $0 }
                             )).font(.subheadline)
+                            Toggle("Lid tap to summon", isOn: Binding(
+                                get: { environment.invocation.lidTapEnabled },
+                                set: { environment.invocation.lidTapEnabled = $0 }
+                            ))
+                            .disabled(!PhysicalLidTapSensor.shared.isSupported)
+                            .font(.subheadline)
+                            if !PhysicalLidTapSensor.shared.isSupported {
+                                Text("Lid tap is not supported on this Mac (requires built-in motion sensor).")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                             LabeledContent("Microphone", value: voicePermission(environment.voice.microphonePermission)).font(.caption)
                             LabeledContent("Speech Recognition", value: voicePermission(environment.voice.speechPermission)).font(.caption)
                             LabeledContent("Global shortcut", value: globalInvocation.shortcutStatus.title).font(.caption)
@@ -131,11 +141,8 @@ struct MacMenuBarView: View {
                 .font(.caption2).foregroundStyle(.secondary).padding(.bottom, SuzzmeTheme.Spacing.small)
         }
         .background {
-            ZStack {
-                SuzzmeTheme.backgroundPrimary
-                RadialGradient(colors: [SuzzmeTheme.intelligenceSurface.opacity(0.5), .clear],
-                               center: .top, startRadius: 8, endRadius: 380)
-            }
+            SuzzmePresenceBackdrop(active: environment.presenceState != .idle,
+                                     animation: environment.invocation.presenceAnimation)
         }
         .clipShape(RoundedRectangle(cornerRadius: SuzzmeTheme.Radius.largeSurface, style: .continuous))
         .preferredColorScheme(SuzzmeAppearance(rawValue: appearance)?.colorScheme)
@@ -184,7 +191,9 @@ struct MacMenuBarView: View {
     private var shortcutDescription: String {
         switch globalInvocation.shortcutStatus {
         case .ready:
-            "Hold \(environment.invocation.keyboardShortcut.title) to talk. Release to send. Escape cancels."
+            environment.invocation.keyboardShortcut == .controlOption
+                ? "Press Control + Option to talk. Pause to send. Escape cancels."
+                : "Hold \(environment.invocation.keyboardShortcut.title) to talk. Release to send. Escape cancels."
         case .needsPermission:
             "Global push to talk needs Input Monitoring. You can use Talk to Suzzme now."
         case .unavailable:
@@ -226,10 +235,22 @@ struct MacMenuBarView: View {
         quickAction("Today", accessibilityLabel: "What do I have today?", symbol: "sun.max") {
             submittedDraft = "What do I have today?"; showsAssistant = true
         }
+        if environment.voice.isSpeaking {
+            quickAction("Stop Reading", symbol: "stop.fill") { environment.voice.stopSpeech() }
+        } else {
+            quickAction("Listen to Day", symbol: "speaker.wave.2.fill") {
+                Task { await environment.speakCurrentBriefing() }
+            }
+        }
         quickAction("Daily Summary", symbol: "text.alignleft") { onNavigate(.briefing) }
-        quickAction("Background Tasks", symbol: "clock.arrow.circlepath") { onNavigate(.backgroundTasks) }
         quickAction("This Screen", accessibilityLabel: "Ask about this screen", symbol: "viewfinder") {
             Task { await environment.askAboutCurrentScreen() }; onClose()
+        }
+        quickAction("Proofread", accessibilityLabel: "Quick Proofread Selection", symbol: "text.badge.checkmark") {
+            Task { await QuickProofreadController.shared.triggerProofread() }
+        }
+        quickAction("Magic Reply (⌘⇧R)", accessibilityLabel: "Magic Reply to conversation", symbol: "arrowshape.turn.up.left.fill") {
+            Task { await MagicReplyController.shared.triggerMagicReply() }
         }
     }
 

@@ -119,6 +119,8 @@ actor SuzzmeMascotAnimationCache {
         var images: [CGImage] = []
         var ends: [Double] = []
         var total = 0.0
+        let poseName = url.deletingPathExtension().lastPathComponent
+        let isPose = ["wave_", "think_", "sleep_"].contains { poseName.hasPrefix($0) }
         for index in 0..<count {
             guard !Task.isCancelled,
                   let image = CGImageSourceCreateThumbnailAtIndex(source, index, [
@@ -131,8 +133,8 @@ actor SuzzmeMascotAnimationCache {
             let delay = (gif?[kCGImagePropertyGIFUnclampedDelayTime] as? NSNumber)?.doubleValue
                 ?? (gif?[kCGImagePropertyGIFDelayTime] as? NSNumber)?.doubleValue ?? 0.1
             total += delay.isFinite ? min(max(delay, 0.02), 1) : 0.1
-            let isPose = ["wave_", "think_", "sleep_"].contains { url.deletingPathExtension().lastPathComponent.hasPrefix($0) }
-            images.append(isPose ? SuzzmePoseCutout.removeBackground(from: image) ?? image : image)
+            let cutout = isPose ? SuzzmePoseCutout.removeBackground(from: image) : nil
+            images.append(cutout ?? image)
             ends.append(total)
         }
         return .init(images: images, ends: ends)
@@ -163,8 +165,15 @@ private enum SuzzmePoseCutout {
             guard visited[index] == 0 else { return }
             visited[index] = 1
             let offset = index * 4
-            guard pixels[offset] >= 205, pixels[offset + 1] >= 200,
-                  pixels[offset + 2] >= 190 else { return }
+            let red = Int(pixels[offset])
+            let green = Int(pixels[offset + 1])
+            let blue = Int(pixels[offset + 2])
+            let isBackdrop = red >= 205 && green >= 200 && blue >= 190
+            // Floor shadows connect to the backdrop and are darker than the
+            // cream above them. Limit the wider color range to the floor.
+            let isFloorShadow = index / width >= height * 3 / 4
+                && red >= 125 && green >= 115 && blue >= 105 && abs(red - green) <= 34 && abs(red - blue) <= 42
+            guard isBackdrop || isFloorShadow else { return }
             queue.append(index)
         }
         for x in 0..<width {
@@ -201,52 +210,43 @@ private enum SuzzmePoseCutout {
     }
 }
 
-struct SuzzmeSpeakingArtwork: View {
-    let frames: SuzzmeMascotFrames
-    let maskAsset: String
-    @State private var startedAt = Date()
-
-    var body: some View {
-        // Supplied GIFs are 16 frames at 90 ms. Their actual timing is retained.
-        // This subtree exists only during real speech and allowed motion.
-        TimelineView(.periodic(from: startedAt, by: 0.09)) { context in
-            SuzzmeSpeakingFrame(image: frames.images[frames.index(at: context.date.timeIntervalSince(startedAt))],
-                                maskAsset: maskAsset)
-        }
-        .accessibilityHidden(true)
-    }
-}
-
 struct SuzzmeAnimatedPoseArtwork: View {
     let frames: SuzzmeMascotFrames
-    let loops: Bool
-    @State private var startedAt = Date()
+    let allowsMotion: Bool
+    @State private var startedAt: Date?
     @State private var finished = false
 
     var body: some View {
         Group {
-            if finished, !loops, let lastFrame = frames.images.last {
-                Image(decorative: lastFrame, scale: 1)
-                    .resizable()
-                    .interpolation(.high)
-                    .scaledToFit()
-            } else {
+            if allowsMotion, !finished, let startedAt {
                 TimelineView(.periodic(from: startedAt, by: 0.09)) { context in
                     let elapsed = context.date.timeIntervalSince(startedAt)
-                    Image(decorative: frames.images[frames.index(at: elapsed)], scale: 1)
-                        .resizable()
-                        .interpolation(.high)
-                        .scaledToFit()
+                    let index = elapsed >= frames.duration ? frames.images.count - 1 : frames.index(at: elapsed)
+                    artwork(frames.images[index])
                 }
+            } else if let frame = finished ? frames.images.last : frames.images.first {
+                artwork(frame)
             }
         }
-        .task {
-            guard !loops else { return }
+        .task(id: allowsMotion) {
+            guard allowsMotion else {
+                if startedAt != nil { finished = true }
+                return
+            }
+            guard startedAt == nil else { return }
+            startedAt = .now
             do { try await Task.sleep(for: .seconds(frames.duration)) } catch { return }
             guard !Task.isCancelled else { return }
             finished = true
         }
         .accessibilityHidden(true)
+    }
+
+    private func artwork(_ frame: CGImage) -> some View {
+        Image(decorative: frame, scale: 1)
+            .resizable()
+            .interpolation(.high)
+            .scaledToFit()
     }
 }
 

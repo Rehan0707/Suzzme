@@ -40,6 +40,9 @@ enum AppDestination: String, CaseIterable, Identifiable {
 @MainActor @Observable
 final class AppRouter {
     var selection: AppDestination = .home
+    #if os(iOS)
+    var preparedReviewRevision = 0
+    #endif
 }
 
 struct DestinationView: View {
@@ -56,7 +59,12 @@ struct DestinationView: View {
                 BriefingView()
                 #endif
             case .memory: MemoryView()
-            case .sources: SourcesView()
+            case .sources:
+                #if os(iOS)
+                MobileMacSourcesView()
+                #else
+                SourcesView()
+                #endif
             case .history: HistoryView()
             case .settings: SettingsView()
             #if os(macOS)

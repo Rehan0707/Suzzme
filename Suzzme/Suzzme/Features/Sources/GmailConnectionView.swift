@@ -10,14 +10,14 @@ import AppKit
 /// zero server proxies, and on-device privacy.
 struct GmailConnectionView: View {
     @Environment(AppEnvironment.self) private var environment
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var mode: GmailSelection.Mode = .recentInbox
-    @State private var includeBodies = false
+    @State private var selection: GmailSelection?
+    @State private var requestingBodiesFor: String?
     @State private var isSyncing = false
     @State private var syncStatus: String?
 
     private var account: GmailAccountController { environment.gmailAccount }
+    private var health: InformationHealth? { environment.informationHealth.first { $0.source == .gmail } }
+    private var included: Bool { selection != nil && health?.enabled == true }
 
     var body: some View {
         List {
@@ -35,9 +35,19 @@ struct GmailConnectionView: View {
         .navigationTitle("Gmail")
         .task {
             await environment.restoreGmailSignIn()
-            if let selection = await account.gmailSelection() {
-                mode = selection.mode
-                includeBodies = selection.includeBodies
+            selection = account.gmailSelection()
+            await environment.inspectInformation()
+        }
+        .onChange(of: account.emailAddress) {
+            selection = account.gmailSelection()
+            syncStatus = nil
+        }
+        .onChange(of: account.isConnecting) { _, connecting in
+            guard !connecting, let owner = requestingBodiesFor else { return }
+            requestingBodiesFor = nil
+            if owner == account.googleAccountIdentifier, account.hasBodyAccess, account.errorMessage == nil,
+               let selection, included {
+                saveSelection(mode: selection.mode, bodies: true)
             }
         }
     }
@@ -63,7 +73,7 @@ struct GmailConnectionView: View {
                     }
                 }
 
-                Text("Connect your Google account directly from this Mac. Suzzme indexes recent or unread emails to summarize your day and highlight important updates.")
+                Text("Daily Summary checks up to \(GmailLimits.messagesPerRefresh) messages from your selected inbox over the past 12 hours. Message bodies are optional.")
                     .font(.subheadline)
                     .foregroundStyle(SuzzmeTheme.textSecondary)
             }
@@ -92,11 +102,14 @@ struct GmailConnectionView: View {
                 }
 
                 HStack {
-                    Text("Body Summaries")
+                    Text("Message body access")
                     Spacer()
-                    Text(account.hasBodyAccess ? "Allowed" : "Off")
+                    Text(account.hasBodyAccess ? "Allowed" : "Not granted")
                         .font(.caption)
                         .foregroundStyle(SuzzmeTheme.textSecondary)
+                }
+                if let error = account.errorMessage {
+                    Text(error).font(.caption).foregroundStyle(SuzzmeTheme.warning)
                 }
 
                 Button(role: .destructive) {
@@ -144,29 +157,49 @@ struct GmailConnectionView: View {
     }
 
     private var inboxSettingsSection: some View {
-        Section("Inbox Intake Settings") {
-            Picker("Intake Mode", selection: $mode) {
-                ForEach(GmailSelection.Mode.allCases, id: \.self) { m in
-                    Text(m.title).tag(m)
+        Section("Daily Summary") {
+            Toggle("Include Gmail in Daily Summary", isOn: Binding(get: { included }, set: { enabled in
+                if enabled && selection == nil {
+                    saveSelection(mode: .recentInbox, bodies: false)
+                } else {
+                    syncStatus = nil
+                    Task { await environment.setInformationEnabled(.gmail, enabled: enabled) }
                 }
-            }
-            .onChange(of: mode) { _, newMode in
-                saveSelection(mode: newMode, bodies: includeBodies)
-            }
-
-            Toggle("Summarize message bodies with on-device AI", isOn: $includeBodies)
-                .onChange(of: includeBodies) { _, newBodies in
-                    if newBodies && !account.hasBodyAccess {
+            }))
+            .disabled(health == nil || isSyncing || account.isConnecting)
+            if included, let selection {
+                Picker("Inbox", selection: Binding(get: { selection.mode }, set: {
+                    saveSelection(mode: $0, bodies: selection.includeBodies)
+                })) {
+                    ForEach(GmailSelection.Mode.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .disabled(isSyncing || account.isConnecting)
+                Toggle("Summarize message bodies with on-device AI", isOn: Binding(get: {
+                    selection.includeBodies
+                }, set: { enabled in
+                    if enabled && !account.hasBodyAccess {
+                        requestingBodiesFor = account.googleAccountIdentifier
                         requestBodyAccess()
                     } else {
-                        saveSelection(mode: mode, bodies: newBodies)
+                        saveSelection(mode: selection.mode, bodies: enabled)
                     }
-                }
+                }))
+                .disabled(isSyncing || account.isConnecting)
+            }
         }
     }
 
     private var syncSection: some View {
         Section("Sync") {
+            if included, let health {
+                if let date = health.lastSuccess {
+                    Text("Last checked \(date.formatted(date: .abbreviated, time: .shortened))")
+                }
+                if health.state == .healthy && health.limited {
+                    Text("Only part of the inbox could be checked. Try a narrower inbox or refresh again.")
+                        .font(.caption).foregroundStyle(SuzzmeTheme.warning)
+                }
+            }
             Button {
                 triggerSync()
             } label: {
@@ -177,7 +210,7 @@ struct GmailConnectionView: View {
                     Text(isSyncing ? "Checking Gmail…" : "Check Gmail Now")
                 }
             }
-            .disabled(isSyncing)
+            .disabled(!included || isSyncing || account.isConnecting || environment.isRefreshingInformation || environment.isPreparingBriefing)
 
             if let syncStatus {
                 Text(syncStatus)
@@ -231,10 +264,17 @@ struct GmailConnectionView: View {
 
     private func saveSelection(mode: GmailSelection.Mode, bodies: Bool) {
         guard let accountID = account.googleAccountIdentifier else { return }
+        let previous = account.gmailSelection()
+        guard previous?.mode != mode || previous?.includeBodies != bodies else { return }
         do {
             try GmailSelectionStore.save(mode: mode, includeBodies: bodies, accountID: accountID)
+            selection = account.gmailSelection()
+            syncStatus = nil
+            isSyncing = true
             Task {
-                await environment.gmailSelectionChanged(retiredPrefix: nil)
+                defer { isSyncing = false }
+                let prefix = previous.map { GmailAccessGrant.namespace(for: accountID) + $0.prefix }
+                await environment.gmailSelectionChanged(retiredPrefix: prefix)
             }
         } catch {
             syncStatus = "Failed to save selection."
@@ -246,9 +286,14 @@ struct GmailConnectionView: View {
         isSyncing = true
         syncStatus = "Checking inbox messages…"
         Task {
-            do {
-                await environment.refreshInformation(force: true, source: .gmail)
-                syncStatus = "Inbox checked successfully at \(Date.now.formatted(date: .omitted, time: .shortened))."
+            let requestedAt = Date.now
+            await environment.refreshInformation(force: true, source: .gmail, updatesAutomaticSummary: false)
+            let health = environment.informationHealth.first { $0.source == .gmail }
+            if let health, health.state == .healthy, let checkedAt = health.lastSuccess, checkedAt >= requestedAt {
+                syncStatus = health.considered == 0 ? "No matching recent messages." : "Gmail check complete."
+                await environment.prepareProactiveBriefing()
+            } else {
+                syncStatus = "Gmail couldn’t be checked. Review its connection and try again."
             }
             isSyncing = false
         }

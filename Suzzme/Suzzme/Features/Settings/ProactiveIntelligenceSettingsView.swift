@@ -30,6 +30,10 @@ struct ProactiveIntelligenceSettingsView: View {
 
             #if os(macOS)
             ScheduledBriefingSettingsSection()
+            if let uid = CompanionAccountDeliveryStore.currentUID {
+                CloudAgendaSettingsSection(uid: uid, scheduleReady: environment.companionDeliveryPreferences != nil)
+                    .id(uid)
+            }
             Section("Share with iPhone") {
                 if let email = environment.companionAccountEmail {
                     LabeledContent("Account", value: email)
@@ -52,15 +56,39 @@ struct ProactiveIntelligenceSettingsView: View {
                         Text("Turn on Daily Summary or Time-Sensitive Help before sharing updates with iPhone.")
                             .font(.caption).foregroundStyle(SuzzmeTheme.textSecondary)
                     }
-                    Text("Shares the prepared summary, short day items, source names, and check times. Raw emails, messages, credentials, and Mac permissions stay on this Mac.")
+                    Text("Shares prepared summaries from every source you enable, including WhatsApp, Mail, Messages, and Notes, plus short day items and source check times. Raw emails, messages, files, credentials, and Mac permissions stay on this Mac.")
                         .font(.caption).foregroundStyle(SuzzmeTheme.textSecondary)
                     Text("Your reminder time and time zone sync while Suzzme is running on this Mac.")
                         .font(.caption).foregroundStyle(SuzzmeTheme.textSecondary)
                     if environment.sharesSummaryWithIPhone {
+                        Toggle("Share Calendar reviews with iPhone", isOn: Binding(
+                            get: { environment.sharesPreparedReviewsWithIPhone },
+                            set: { enabled in Task { await environment.setCompanionPreparedReviews(enabled) } }
+                        ))
+                        Text("Adds event titles and times from prepared meeting briefs and overlaps to iPhone Today. With Time-Sensitive Help and iPhone alerts enabled, Suzzme can notify you when a review is ready.")
+                            .font(.caption).foregroundStyle(SuzzmeTheme.textSecondary)
+                        Toggle("Share WhatsApp attachment previews", isOn: Binding(
+                            get: { environment.sharesAttachmentPreviewsWithIPhone },
+                            set: { enabled in Task { await environment.setCompanionAttachmentPreviews(enabled) } }
+                        ))
+                        Text("Optional: sends small image thumbnails or PDF first-page previews from selected chats to your Suzzme account and iPhone. Original files stay on this Mac. Turning this off stops future preview sharing; copies already received may remain in iPhone history.")
+                            .font(.caption).foregroundStyle(SuzzmeTheme.textSecondary)
                         if let publishedAt = environment.lastCompanionPublishAt {
                             LabeledContent("Shared this session") {
                                 Text(publishedAt, format: .dateTime.hour().minute())
                             }
+                        }
+                        if let receivedAt = environment.lastCompanionReceiptAt {
+                            LabeledContent("Last received by iPhone") {
+                                Text(receivedAt, format: .dateTime.month().day().hour().minute())
+                            }
+                        }
+                        if environment.companionUploadPending {
+                            Text("A newer summary is waiting to upload. Suzzme will retry automatically.")
+                                .font(.caption).foregroundStyle(SuzzmeTheme.textSecondary)
+                        } else if environment.companionAwaitingIPhone {
+                            Text("Shared and waiting for iPhone to receive it.")
+                                .font(.caption).foregroundStyle(SuzzmeTheme.textSecondary)
                         }
                         Button("Prepare and share now") {
                             Task { await environment.prepareProactiveBriefing(showActivity: true) }
@@ -96,6 +124,13 @@ struct ProactiveIntelligenceSettingsView: View {
                 Text("Allows rare, privacy-preserving alerts when waiting would make useful information less useful.")
                     .font(.caption)
                     .foregroundStyle(SuzzmeTheme.textSecondary)
+                #if os(macOS)
+                if timeCriticalEnabled {
+                    Text("This Mac can send up to two alerts a day, between 8 AM and 10 PM in your summary time zone.")
+                        .font(.caption)
+                        .foregroundStyle(SuzzmeTheme.textSecondary)
+                }
+                #endif
 
                 Toggle("Prepare suggestions", isOn: $preparedAssistanceEnabled)
                 Text("Suzzme may prepare a suggestion for you to review. It never authorizes or performs an action.")
@@ -204,3 +239,83 @@ struct ProactiveIntelligenceSettingsView: View {
         .environment(MacLaunchAtLoginController())
         #endif
 }
+
+#if os(macOS)
+private struct CloudAgendaSettingsSection: View {
+    let uid: String
+    let scheduleReady: Bool
+    @State private var text = ""
+    @State private var savedEntries: [String] = []
+    @State private var isLoaded = false
+    @State private var isSaving = false
+    @State private var message: String?
+
+    private var entries: [String] {
+        text.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
+    var body: some View {
+        Section("Cloud Agenda") {
+            Text("Save agenda entries to your Suzzme account to receive them at your preferred time, even when your Mac is off. Entries repeat daily until you change or remove them.")
+                .font(.caption)
+                .foregroundStyle(SuzzmeTheme.textSecondary)
+            Text("Cloud Agenda uses only the entries you save here. Your Mac checks its connected sources when it can run.")
+                .font(.caption)
+                .foregroundStyle(SuzzmeTheme.textSecondary)
+            if isLoaded {
+                TextEditor(text: $text)
+                    .frame(minHeight: 76)
+                    .accessibilityLabel("Cloud agenda entries")
+                    .disabled(isSaving)
+                Text("Up to 8 entries, one per line, with 140 characters per entry.")
+                    .font(.caption)
+                if !scheduleReady {
+                    Text("Sync your Daily Summary schedule before enabling Cloud Agenda.")
+                        .font(.caption)
+                }
+                Button(savedEntries.isEmpty ? "Enable Cloud Agenda" : "Save Cloud Agenda") {
+                    Task { await save(entries) }
+                }
+                .disabled(isSaving || !scheduleReady || entries.isEmpty || entries == savedEntries
+                    || entries.count > 8 || entries.contains { $0.count > 140 })
+                if !savedEntries.isEmpty {
+                    Button("Turn off Cloud Agenda") { Task { await save([]) } }
+                        .disabled(isSaving)
+                }
+            } else {
+                Button("Check Cloud Agenda") { Task { await load() } }
+            }
+            if let message { Text(message).font(.caption) }
+        }
+        .task { await load() }
+    }
+
+    private func load() async {
+        do {
+            savedEntries = try await CompanionAccountDeliveryStore.loadCloudAgenda(expectedUID: uid)
+            text = savedEntries.joined(separator: "\n")
+            isLoaded = true
+            message = nil
+        } catch {
+            guard !Task.isCancelled else { return }
+            message = "Cloud Agenda is unavailable. Check your connection and try again."
+        }
+    }
+
+    private func save(_ entries: [String]) async {
+        guard !isSaving else { return }
+        isSaving = true
+        defer { isSaving = false }
+        do {
+            try await CompanionAccountDeliveryStore.saveCloudAgenda(entries, expectedUID: uid)
+            savedEntries = entries
+            text = entries.joined(separator: "\n")
+            message = entries.isEmpty ? "Cloud Agenda is off." : "Cloud Agenda is on."
+        } catch {
+            message = "Your changes couldn’t be saved. Try again."
+        }
+    }
+}
+#endif

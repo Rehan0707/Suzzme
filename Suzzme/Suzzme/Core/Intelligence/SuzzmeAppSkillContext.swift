@@ -1,6 +1,12 @@
 import Foundation
 #if os(macOS)
 import AppKit
+
+private let _autoRegisterAppSkillWithRouter: Void = {
+    IntelligenceRouter.appSkillContextProvider = {
+        SuzzmeAppSkillContext.contextForFrontmostApplication()?.promptFragment
+    }
+}()
 #endif
 
 /// Lightweight app-specific context adapted from OpenClicky's app skill system.

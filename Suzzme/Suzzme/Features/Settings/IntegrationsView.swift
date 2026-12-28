@@ -24,11 +24,15 @@ struct IntegrationsView: View {
     @Environment(AppEnvironment.self) private var environment
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var search = ""
-    @State private var showsCatalog = true
+    @State private var showsCatalog = false
     @State private var showsDataFlow = false
     @State private var composioWorkspace: ComposioWorkspace?
     @State private var setupSheet: IntegrationSetupSheet?
     @State private var suggestedGitHubRepository = ""
+    #if os(macOS)
+    @State private var showsGranola = false
+    @State private var showsMessages = false
+    #endif
     private var controller: IntegrationController { environment.integrations }
     private let columns = [GridItem(.adaptive(minimum: 216), spacing: SuzzmeTheme.Spacing.small)]
 
@@ -62,9 +66,9 @@ struct IntegrationsView: View {
     var body: some View {
         SuzzmePage {
             VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.xs) {
-                Text("Apps and integrations")
+                Text("Advanced Integrations")
                     .font(.title.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                Text("\(IntegrationDirectoryItem.catalog.count) apps · \(IntegrationDirectoryItem.requestedCatalogCount) requested apps included")
+                Text("\(IntegrationDirectoryItem.catalog.count) apps in the catalog")
                     .font(.subheadline.weight(.medium))
                     .accessibilityIdentifier("suzzme-integration-app-count")
                 Text("Choose a connection and review its access. Status reflects what is available in this build.")
@@ -118,6 +122,16 @@ struct IntegrationsView: View {
                     .accessibilityIdentifier("suzzme-integration-catalog-toggle")
                     .accessibilityHint("Shows reference entries that cannot connect in this build. Search always includes them.")
                 #if os(macOS)
+                NavigationLink { WatchedLinksView() } label: {
+                    Label("Watched links", systemImage: "link")
+                        .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
+                }
+                .buttonStyle(.borderless)
+                Button { showsGranola = true } label: {
+                    Label("Granola meeting notes", systemImage: "note.text")
+                        .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
+                }
+                .buttonStyle(.borderless)
                 NavigationLink { BrowserPairingView() } label: {
                     Label("Browser suggestions", systemImage: "link.badge.plus")
                         .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
@@ -171,7 +185,7 @@ struct IntegrationsView: View {
                         NavigationLink {
                             List { SelectedMessageImportView() }.suzzmeReadableList().navigationTitle("Shared messages")
                         } label: {
-                            IntegrationServiceRow(name: "Messages", symbol: "message", status: "Shared text only",
+                            IntegrationServiceRow(name: "Import message text", symbol: "message", status: "Manual",
                                 summary: "Choose an excerpt to use locally. No live inbox access.", action: "Import")
                         }.buttonStyle(.plain)
                     }
@@ -198,7 +212,13 @@ struct IntegrationsView: View {
             Text("Connected credentials stay in Keychain. External writes are disabled.")
                 .font(.footnote).foregroundStyle(SuzzmeTheme.textSecondary).fixedSize(horizontal: false, vertical: true)
         }
-        .navigationTitle("Integrations")
+        .navigationTitle("Advanced Integrations")
+        #if os(macOS)
+        .sheet(isPresented: $showsGranola) { GranolaSourceSheet() }
+        .sheet(isPresented: $showsMessages) {
+            MessagesChatPicker().frame(minWidth: 390, idealWidth: 480, minHeight: 480, idealHeight: 650)
+        }
+        #endif
         .sheet(item: $setupSheet, onDismiss: { suggestedGitHubRepository = ""; openBrowserSetupIfNeeded() }) { sheet in
             switch sheet {
             case .provider(let service):
@@ -229,7 +249,9 @@ struct IntegrationsView: View {
                 }
             case .whatsapp:
                 #if os(macOS)
-                WhatsAppLocalView().environment(environment)
+                WhatsAppLocalView(onDone: { setupSheet = nil })
+                    .environment(environment)
+                    .frame(minWidth: 460, idealWidth: 540, minHeight: 500, idealHeight: 620)
                 #else
                 Text("Connect WhatsApp Web on your Mac.")
                 #endif
@@ -257,7 +279,6 @@ struct IntegrationsView: View {
     private func composioServiceID(for item: IntegrationDirectoryItem) -> String? {
         switch item.id {
         case "github", "linkedin", "slack", "outlook", "gmail": item.id
-        case "google-calendar": "googlecalendar"
         default: nil
         }
     }
@@ -278,8 +299,6 @@ struct IntegrationsView: View {
             setupSheet = .whatsapp
         case .linear:
             setupSheet = .direct(.linear)
-        case .googleCalendar:
-            setupSheet = .composio(.googleCalendar)
         default:
             if ProviderReadRecipe.find(request.service) != nil { setupSheet = .provider(request.service) }
         }
@@ -290,6 +309,16 @@ struct IntegrationsView: View {
         let status = status(for: item)
         let action = action(for: item)
         switch item.availability {
+        case .connectable where item.id == "apple-messages":
+            #if os(macOS)
+            Button { showsMessages = true } label: {
+                IntegrationDirectoryCard(item: item, status: status, action: action)
+            }.buttonStyle(.plain)
+            #else
+            NavigationLink { List { SelectedMessageImportView() }.suzzmeReadableList().navigationTitle("Shared messages") } label: {
+                IntegrationDirectoryCard(item: item, status: "Shared text only", action: "Import")
+            }.buttonStyle(.plain)
+            #endif
         case .connectable:
             if let service = composioServiceID(for: item) {
                 NavigationLink { ComposioIntegrationsView(initialServiceID: service, workspace: composioWorkspace) } label: {
@@ -328,7 +357,7 @@ struct IntegrationsView: View {
             }
         case .managedGoogle:
             NavigationLink {
-                List { Section { GmailConnectionView() } }.suzzmeReadableList().navigationTitle("Gmail")
+                GmailConnectionView()
             } label: {
                 IntegrationDirectoryCard(item: item, status: status, action: action)
             }.buttonStyle(.plain)
@@ -338,7 +367,7 @@ struct IntegrationsView: View {
                     #if os(macOS)
                     WhatsAppLocalView()
                     #else
-                    ContentUnavailableView("Connect WhatsApp on your Mac", systemImage: "desktopcomputer", description: Text("Choose chats in Suzzme on your Mac, then share the prepared Daily Summary with this account. WhatsApp Web sign-in does not grant chat access on iPhone."))
+                    ContentUnavailableView("Connect WhatsApp on your Mac", systemImage: "desktopcomputer", description: Text("Choose chats in Suzzme on your Mac to include them in your Mac’s Daily Summary. WhatsApp updates stay on your Mac."))
                     #endif
                 }
                 else if item.id == "linkedin" { LinkedInIntegrationOptions() }
@@ -353,6 +382,13 @@ struct IntegrationsView: View {
     }
 
     private func status(for item: IntegrationDirectoryItem) -> String {
+        #if os(macOS)
+        if item.id == "apple-messages" {
+            guard !environment.selectedMessageChats.isEmpty else { return "Choose chats" }
+            guard let health = environment.informationHealth.first(where: { $0.source == .messages }) else { return "Checking access" }
+            return health.enabled && health.state == .healthy ? "Connected" : health.state.label
+        }
+        #endif
         switch item.availability {
         case .listedOnly: return "Catalog only"
         case .limited:
@@ -380,6 +416,10 @@ struct IntegrationsView: View {
             }
             guard let service = item.integrationID else { return "Setup required" }
             let accounts = controller.accounts.filter { $0.service == service }
+            if service == .googleCalendar, environment.googleCalendarSelection?.enabled == true {
+                let state = environment.googleCalendarSummaryState
+                return state == .healthy ? "Included in Daily Summary" : state.label
+            }
             if let recipe = ProviderReadRecipe.find(service), recipe.googleScope != nil {
                 return environment.gmailAccount.hasGoogleAccess(service) ? "Read access granted" : environment.gmailAccount.isConfigured ? "Sign-in required" : "Setup required"
             }
@@ -390,6 +430,7 @@ struct IntegrationsView: View {
     }
 
     private func action(for item: IntegrationDirectoryItem) -> String {
+        if item.id == "apple-messages" { return "Manage chats" }
         switch item.availability {
         case .listedOnly: return "Unavailable"
         case .limited:
@@ -686,7 +727,9 @@ struct IntegrationDetailView: View {
                 if let message = descriptor.configurationMessage {
                     Text(message).foregroundStyle(SuzzmeTheme.textSecondary).fixedSize(horizontal: false, vertical: true)
                 }
-                if descriptor.id == .googleCalendar { NavigationLink("Manage Calendar in Sources") { SourcesView() } }
+                if descriptor.id == .googleCalendar, let recipe = ProviderReadRecipe.find(.googleCalendar) {
+                    NavigationLink("Manage Google Calendar") { GoogleProviderConnectionView(recipe: recipe) }
+                }
             }
             if [.github, .notion, .linear].contains(descriptor.id) {
                 Section("Accounts") {

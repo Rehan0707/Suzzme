@@ -26,6 +26,10 @@ struct OnboardingView: View {
     @State private var step = 0
     @State private var intelligenceCapability: IntelligenceCapability?
     @State private var showsGmailSetup = false
+    #if os(macOS)
+    @Environment(MacLaunchAtLoginController.self) private var launchAtLogin
+    @State private var showsWhatsAppSetup = false
+    #endif
     @State private var selectedSummaryTime = Calendar.current.date(bySettingHour: 8, minute: 0, second: 0, of: .now) ?? .now
     #if os(macOS)
     @AppStorage("suzzme.onboardingMusic.enabled") private var onboardingMusicEnabled = true
@@ -36,14 +40,14 @@ struct OnboardingView: View {
 
     var body: some View {
         ZStack {
-            SuzzmeTheme.launchGradient.ignoresSafeArea()
+            SuzzmePresenceBackdrop(active: true, animation: environment.invocation.presenceAnimation)
             VStack(spacing: 0) {
                 header
                 GeometryReader { geometry in
                     ScrollView {
                         pageContent
                             .id(step)
-                            .transition(.opacity)
+                            .transition(SuzzmeTheme.Motion.reveal(reduceMotion: reduceMotion))
                             .frame(maxWidth: .infinity)
                             .frame(minHeight: geometry.size.height, alignment: .center)
                     }
@@ -57,6 +61,9 @@ struct OnboardingView: View {
             .frame(maxWidth: .infinity)
         }
         .suzzmeSelectionFeedback(trigger: step)
+        #if os(macOS)
+        .sheet(isPresented: $showsWhatsAppSetup) { WhatsAppSourceSheet() }
+        #endif
         .sheet(isPresented: $showsGmailSetup) {
             NavigationStack {
                 GmailConnectionView()
@@ -139,11 +146,11 @@ struct OnboardingView: View {
                 .accessibilityHidden(true)
             VStack(spacing: SuzzmeTheme.Spacing.xs) {
                 Text(page.eyebrow)
-                    .font(.caption.weight(.bold))
-                    .tracking(1.5)
+                    .font(SuzzmeTheme.Typography.metadata)
+                    .tracking(SuzzmeTheme.Typography.metadataTracking)
                     .foregroundStyle(SuzzmeTheme.intelligencePrimary)
                 Text(page.title)
-                    .font(.largeTitle.weight(.bold))
+                    .font(SuzzmeTheme.Typography.display)
                     .multilineTextAlignment(.center)
                     .accessibilityAddTraits(.isHeader)
                 Text(page.message)
@@ -171,7 +178,7 @@ struct OnboardingView: View {
                     .padding(.horizontal, SuzzmeTheme.Spacing.medium)
                     .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
                     .background(SuzzmeTheme.backgroundSecondary, in: Capsule())
-                    .overlay(Capsule().strokeBorder(SuzzmeTheme.separator, lineWidth: 1))
+                    .overlay { Capsule().strokeBorder(SuzzmeTheme.separator, lineWidth: 1) }
                     .textContentType(.name)
                     .submitLabel(.done)
                 Label("Stored only on this device. Change it anytime in Settings.", systemImage: "lock")
@@ -211,8 +218,17 @@ struct OnboardingView: View {
                     .accessibilityHint("Choose when Suzzme prepares your Daily Summary each day")
                     .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
                 #if os(macOS)
-                Text("Suzzme will prepare your summary from sources you’ve enabled. Automatic preparation runs while Suzzme is open and your Mac is awake.")
+                Text("Suzzme prepares your summary in the background while your Mac is awake, even with the window closed. If your Mac is asleep or off, Suzzme catches up on today’s summary when it can run again.")
                     .font(.subheadline).foregroundStyle(SuzzmeTheme.textSecondary)
+                Toggle("Launch Suzzme at login", isOn: Binding(
+                    get: { launchAtLogin.isRequested },
+                    set: { launchAtLogin.setRequested($0) }
+                ))
+                Text(launchAtLogin.errorMessage ?? launchAtLogin.statusMessage)
+                    .font(.footnote).foregroundStyle(SuzzmeTheme.textSecondary)
+                if launchAtLogin.needsApproval {
+                    Button("Open Login Items", action: launchAtLogin.openLoginItemsSettings)
+                }
                 #else
                 Text("This preferred time is shared with your Suzzme account. Your Mac prepares the summary; automatic preparation must be enabled there.")
                     .font(.subheadline).foregroundStyle(SuzzmeTheme.textSecondary)
@@ -254,16 +270,17 @@ struct OnboardingView: View {
             VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.medium) {
                 Text("Connect now or later in Settings. Without access, Suzzme stays usable and tells you what it could not check.")
                     .font(.subheadline).foregroundStyle(SuzzmeTheme.textSecondary)
-                ForEach(SuzzmeContextSourceKind.allCases) { source in onboardingPermissionRow(source) }
+                ForEach([SuzzmeContextSourceKind.calendar, .reminders]) { source in onboardingPermissionRow(source) }
                 #if os(macOS)
                 HStack(spacing: SuzzmeTheme.Spacing.small) {
-                    appleAppIcon(bundleID: "com.apple.mail", fallback: "envelope")
+                    Image(systemName: "bubble.left.and.bubble.right").frame(width: 32).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.xxs) {
-                        Text("Apple Mail").font(.headline)
-                        Text("Read-only inbox access on this Mac.").font(.caption).foregroundStyle(SuzzmeTheme.textSecondary)
+                        Text("WhatsApp").font(.headline)
+                        Text("Choose which chats to summarize on this Mac.").font(.caption).foregroundStyle(SuzzmeTheme.textSecondary)
                     }
                     Spacer()
-                    Text("Ready").font(.caption.weight(.medium)).foregroundStyle(SuzzmeTheme.success)
+                    Button(environment.whatsAppFolderConnected ? "Manage" : "Connect") { showsWhatsAppSetup = true }
+                        .buttonStyle(.bordered)
                 }.frame(minHeight: SuzzmeTheme.Layout.touchTarget)
                 HStack(spacing: SuzzmeTheme.Spacing.small) {
                     Image(systemName: "envelope").frame(width: 32).accessibilityHidden(true)
@@ -281,7 +298,13 @@ struct OnboardingView: View {
                 }
             }
             .frame(maxWidth: 500)
-            .task { await environment.refreshSourcePermissions(); await environment.restoreGmailSignIn() }
+            .task {
+                await environment.refreshSourcePermissions()
+                await environment.restoreGmailSignIn()
+                #if os(macOS)
+                await environment.loadWhatsAppChats()
+                #endif
+            }
         }
     }
 
@@ -381,7 +404,7 @@ struct OnboardingView: View {
                 Task { @MainActor in
                     if pages[step].kind == .summaryTime { await saveSummarySchedule() }
                     if step == pages.count - 1 { onComplete() }
-                    else { withAnimation(SuzzmeTheme.Motion.disclosure(reduceMotion: reduceMotion)) { step += 1 } }
+                    else { withAnimation(SuzzmeTheme.Motion.transition(reduceMotion: reduceMotion)) { step += 1 } }
                 }
             } label: {
                 Text(step == pages.count - 1 ? "Start using Suzzme" : "Continue")
@@ -394,7 +417,7 @@ struct OnboardingView: View {
             .buttonStyle(.plain)
             .controlSize(.large)
             if step > 0 {
-                Button("Back") { withAnimation(SuzzmeTheme.Motion.disclosure(reduceMotion: reduceMotion)) { step -= 1 } }
+                Button("Back") { withAnimation(SuzzmeTheme.Motion.transition(reduceMotion: reduceMotion)) { step -= 1 } }
                     .buttonStyle(.plain)
                     .foregroundStyle(SuzzmeTheme.textSecondary)
                     .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
@@ -509,4 +532,10 @@ extension SuzzmeContextSourceKind {
 }
 
 #Preview("Meet Suzzme") { SignInView(onContinue: {}, onGuestContinue: {}) }
-#Preview("Onboarding") { OnboardingView(onComplete: {}).environment(AppEnvironment.preview) }
+#Preview("Onboarding") {
+    OnboardingView(onComplete: {})
+        .environment(AppEnvironment.preview)
+        #if os(macOS)
+        .environment(MacLaunchAtLoginController())
+        #endif
+}

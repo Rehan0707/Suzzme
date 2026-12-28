@@ -13,7 +13,7 @@ struct MobileRootView: View {
     var body: some View {
         TabView(selection: $selectedTab) {
             NavigationStack(path: $todayPath) {
-                MobileCompanionTodayView()
+                MobileCompanionTodayView(onOpenSummary: { selectedTab = .summary }, preparedReviewRevision: router.preparedReviewRevision)
                     .navigationDestination(for: AppDestination.self) { destination in
                         DestinationView(destination: destination)
                             .navigationBarTitleDisplayMode(.inline)
@@ -31,6 +31,7 @@ struct MobileRootView: View {
                 .tag(MobileTab.settings)
         }
         .tint(SuzzmeTheme.controlAccent)
+        .background(SuzzmeTheme.pageBackground)
         .onChange(of: router.selection, initial: true) { _, destination in
             selectedTab = destination == .settings ? .settings : destination == .briefing ? .summary : .today
             if destination == .home {
@@ -43,6 +44,10 @@ struct MobileRootView: View {
             if selectedTab == .today {
                 router.selection = path.last ?? .home
             }
+        }
+        .onChange(of: router.preparedReviewRevision) { _, _ in
+            selectedTab = .today
+            todayPath.removeAll()
         }
     }
 }

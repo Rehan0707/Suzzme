@@ -5,6 +5,7 @@
 	<key>com.apple.security.application-groups</key>
 	<array>
 		<string>group.rehan.Suzzme.presence</string>
+		<string>group.rehan.Suzzme.share</string>
 	</array>
 </dict>
 </plist>

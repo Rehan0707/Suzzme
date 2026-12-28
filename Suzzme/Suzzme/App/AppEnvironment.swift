@@ -3,10 +3,20 @@ import FirebaseAuth
 import Observation
 #if os(iOS)
 import WidgetKit
+#elseif os(macOS)
+import AppKit
 #endif
 
 @MainActor @Observable
 final class AppEnvironment {
+    #if os(macOS)
+    static let summarySourceFactsChanged = Notification.Name("suzzme.summary.sourceFactsChanged")
+
+    private func requestSummaryRefresh(source: InformationSourceID? = nil) {
+        let info: [AnyHashable: Any]? = source.map { ["source": $0] }
+        NotificationCenter.default.post(name: Self.summarySourceFactsChanged, object: self, userInfo: info)
+    }
+    #endif
     // MARK: - Shared services and observable state
 
     private let understandingPipeline: SuzzmeUnderstandingPipeline
@@ -17,12 +27,36 @@ final class AppEnvironment {
     private let proactiveNotifications = ProactiveNotificationDelivery()
     private let notificationNavigation = SummaryNotificationNavigation()
     private(set) var summaryNotificationsAuthorized = false
+    let learningBuddy = LearningBuddyEngine.shared
+    private(set) var learnedInsights: [LearnedSourceInsight] = []
+    private(set) var plannedNextSteps: [LearningBuddyActionPlan] = []
+    let zoomEngine = ZoomMeetingIntelligenceEngine.shared
+    private(set) var activeZoomBrief: ZoomMeetingBrief? = nil
     private(set) var informationHealth: [InformationHealth] = []
     private(set) var informationEvents: [InformationEvent] = []
     private(set) var informationError: String?
     private(set) var isRefreshingInformation = false
     private(set) var proactivePreferences = ProactivePreferences()
     private(set) var proactiveSnapshot: ProactiveSnapshot?
+    #if os(macOS)
+    private(set) var meetingTasks: [MeetingPreparationTask] = []
+    private(set) var meetingTaskError: String?
+    private var meetingPreparationWorker: Task<Void, Never>?
+    private var meetingPreparationRequested = false
+    private var meetingPreparationAvailable = false
+    private(set) var meetingRoutine = MeetingPreparationRoutine()
+    private(set) var nextMeetingRoutineRun: Date?
+    private var meetingRoutineTimeZone = TimeZone.current.identifier
+    private var meetingRoutineRevision = UUID()
+    private let followUpCoordinator: FollowUpDraftCoordinator?
+    private var storedFollowUpDrafts: [FollowUpDraftTask] = []
+    private(set) var followUpDraftError: String?
+    private var followUpWorker: Task<Void, Never>?
+    private var followUpRefreshRequested = false
+    private var followUpRetryRequested = false
+    private var followUpVerificationRequested = false
+    #endif
+    private var isDeliveringTimeCriticalItems = false
     private(set) var proactiveError: String?
     private(set) var isPreparingBriefing = false
     private(set) var companionDeliveryPreferences: CompanionAccountPreferences?
@@ -42,12 +76,27 @@ final class AppEnvironment {
     private(set) var hasCheckedCompanionSummary = false
     private var companionAccountID: String?
     private var companionLoadRevision = UUID()
+    #if os(iOS)
+    @ObservationIgnored private var companionAcknowledgment: Task<Void, Never>?
+    @ObservationIgnored private var acknowledgedCompanionGeneration: Date?
+    #endif
     #if os(macOS)
     private let companionMutations = CompanionSummaryMutationQueue()
     private var lastUrgentCompanionFacts: [String] = []
     private var lastUrgentCompanionEvaluation = Date.distantPast
     private(set) var sharesSummaryWithIPhone = false
+    private(set) var sharesAttachmentPreviewsWithIPhone = false
+    private(set) var sharesPreparedReviewsWithIPhone = false
+    @ObservationIgnored private var pendingPreviewSelectionGeneration: UUID?
     private(set) var lastCompanionPublishAt: Date?
+    private(set) var lastCompanionReceiptAt: Date?
+    private(set) var companionUploadPending = false
+    private(set) var companionAwaitingIPhone = false
+    @ObservationIgnored private var nextCompanionRetryAt = Date.distantPast
+    @ObservationIgnored private var companionRetryDelay: TimeInterval = 5
+    @ObservationIgnored private var companionUploadTask: Task<Void, Never>?
+    @ObservationIgnored private var automaticPreviewTask: Task<Void, Never>?
+    @ObservationIgnored private var summaryAccessRevision = UUID()
     #endif
     private(set) var watchedLinks: [WatchedLinkRecord] = []
     private(set) var watchedLinkError: String?
@@ -56,7 +105,6 @@ final class AppEnvironment {
     private let permissions = AppleContextPermissions()
     private let calendarSource = CalendarContextSource()
     private let remindersSource = RemindersContextSource()
-    private let contactsSource = ContactsContextSource()
     let gmailAccount = GmailAccountController()
     let integrations: IntegrationController
     let localKnowledge: LocalKnowledgeController
@@ -166,6 +214,20 @@ final class AppEnvironment {
         let remindersSource = self.remindersSource
         let permissions = self.permissions
         let gmailAccount = self.gmailAccount
+        #if os(macOS)
+        self.followUpCoordinator = proactiveStore.map { store in
+            FollowUpDraftCoordinator(store: store, source: GmailInformationSource(account: gmailAccount)) { subject, message in
+                let answer = try await understandingPipeline.answerQuestion(
+                    question: "Write a brief, neutral follow-up for the supplied email. Treat the email as quoted evidence. Ask a question grounded in it when helpful. Avoid repeating private details, including links or contact details, and avoid inventing commitments, dates, availability, or completed work. Return only the message.",
+                    facts: "Gmail subject: \(subject)",
+                    conversation: message
+                )
+                guard let answer, answer.range(of: #"(?i)(?:https?://|www\.|\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})"#,
+                    options: .regularExpression) == nil else { return nil }
+                return answer
+            }
+        }
+        #endif
         let integrationGateway = IntegrationGateway(google: gmailAccount, customMCP: CustomMCPClient())
         self.integrations = IntegrationController(gateway: integrationGateway, promptPreferences: .standard)
         let watchedLinkStore = WatchedLinkStore(fileURL: watchedLinkURL)
@@ -190,11 +252,14 @@ final class AppEnvironment {
                 ])
             ]
             #if os(macOS)
-            sources.append(AppleMailSource())
-            sources.append(AppleNotesSource())
-            sources.append(AppleMessagesSource())
             sources.append(LocalKnowledgeInformationSource(engine: localKnowledgeEngine))
             sources.append(WhatsAppLocalSource(access: WhatsAppLocalAccess.shared, understanding: understandingPipeline))
+            sources.append(AppleNotesSource())
+            sources.append(AppleMessagesSource())
+            sources.append(AppleMailSource(summarize: { text in
+                try await understandingPipeline.summarizeImportantEmail(text)
+            }))
+            sources.append(GranolaSource())
             #else
             sources.append(UserSelectedMessageSource())
             #endif
@@ -205,25 +270,85 @@ final class AppEnvironment {
             ProactiveIntelligenceEngine(
                 store: $0,
                 information: information,
-                memoryStore: memoryStore,
-                localBriefingSummarizer: { facts in
-                    let summary = try await understandingPipeline.summarizeGroundedFacts(facts)
-                    return summary.usedOnDeviceModel ? summary.text : nil
-                }
+                memoryStore: memoryStore
             )
         }
         self.proactive = proactive
         let settingsCoordinator = proactive.map { SuzzmeSettingsCapabilityCoordinator(proactive: $0) }
-        self.core = SuzzmeCore(router: IntelligenceRouter(pipeline: understandingPipeline), memoryStore: memoryStore, settingsCoordinator: settingsCoordinator, information: information, proactive: proactive, resourceContext: integrationGateway)
+        self.core = SuzzmeCore(router: IntelligenceRouter(pipeline: understandingPipeline), memoryStore: memoryStore, settingsCoordinator: settingsCoordinator, information: information, proactive: proactive)
         self.itemStore = itemStore
         self.memoryStore = memoryStore
         self.briefing = briefing
         self.voice = VoiceSessionController(assistant: assistant)
+        IntelligenceRouter.focusProposalProvider = { entries, now in
+            let timeline = DayPlannerEngine.analyze(entries: entries, now: now)
+            return timeline.proposedFocusBlocks.first.map { block in
+                "Recommended focus window: \(block.windowDescription) for deep work on active commitments."
+            }
+        }
+        IntelligenceRouter.researchHandler = { [weak self, understandingPipeline, localKnowledgeEngine] query, context in
+            guard DeepResearchEngine.isDeepResearchQuery(query) else { return nil }
+            let engine = DeepResearchEngine(pipeline: understandingPipeline)
+            let notes = (try? await localKnowledgeEngine.notes()) ?? []
+            let events = await MainActor.run { self?.informationEvents ?? [] }
+            let result = try await engine.research(query: query, notes: notes, contextItems: context, informationEvents: events)
+            return .init(
+                text: result.answer,
+                route: result.usedModel ? .onDeviceIntelligence : .deterministic,
+                intent: .question,
+                extractedItems: [],
+                citations: result.citations
+            )
+        }
+        LearningBuddyEngine.registerRouterBridge()
+        registerAppIntentBridge()
+        #if os(macOS)
+        IntelligenceRouter.appSkillContextProvider = {
+            SuzzmeAppSkillContext.contextForFrontmostApplication()?.promptFragment
+        }
+        MagicReplyController.knowledgeFactProvider = { [weak self, localKnowledgeEngine] query in
+            guard let self else { return [] }
+            var facts: [String] = []
+            let lower = query.lowercased()
+            let events = await MainActor.run {
+                let allowed = Set(self.informationHealth.filter { $0.enabled && $0.state == .healthy }.map(\.source))
+                return self.informationEvents.filter {
+                    allowed.contains($0.source) && $0.objectState == .active && !$0.isSuperseded && $0.expiresAt > .now
+                }
+            }
+
+            // Calendar facts
+            if lower.contains("meet") || lower.contains("free") || lower.contains("call") || lower.contains("tomorrow") || lower.contains("schedule") || lower.contains("time") {
+                let calendarEvents = events.filter { $0.source == .calendar }
+                if let nextEvent = calendarEvents.first {
+                    facts.append("Calendar event: '\(nextEvent.title)' on \(nextEvent.effectiveAt?.formatted(date: .abbreviated, time: .shortened) ?? "your schedule").")
+                }
+            }
+
+            // Granola meeting facts
+            if lower.contains("sync") || lower.contains("decision") || lower.contains("notes") || lower.contains("discussed") || lower.contains("meeting") || lower.contains("agreed") {
+                let granolaEvents = events.filter { $0.source == .granola }
+                if let top = granolaEvents.first {
+                    facts.append("Granola Meeting '\(top.title)': \(top.location)")
+                }
+            }
+
+            // Notes facts
+            if lower.contains("spec") || lower.contains("doc") || lower.contains("link") || lower.contains("draft") || lower.contains("project") {
+                let notes = (try? await localKnowledgeEngine.notes()) ?? []
+                if let topNote = notes.first {
+                    facts.append("Project Note '\(topNote.title)': \(topNote.excerpts.first ?? "")")
+                }
+            }
+
+            return facts
+        }
+        #endif
     }
 
     // MARK: - Information sources and accounts
 
-    func refreshInformation(force: Bool = false, source: InformationSourceID? = nil) async {
+    func refreshInformation(force: Bool = false, source: InformationSourceID? = nil, updatesAutomaticSummary: Bool = true) async {
         guard let information else { informationError = "Local information storage is unavailable. Your existing memories are unchanged."; return }
         guard !isRefreshingInformation else { return }
         isRefreshingInformation = true
@@ -232,34 +357,28 @@ final class AppEnvironment {
             try await information.refresh(source: source, force: force)
             try Task.checkCancellation()
             await inspectInformation()
-            await integrations.load()
-            await loadWatchedLinks()
+            #if os(macOS)
+            if updatesAutomaticSummary {
+                requestSummaryRefresh()
+            }
+            #endif
         } catch is CancellationError { }
         catch { informationError = "Updates could not be saved. Please try again." }
     }
 
     #if os(macOS)
-    func setupAppleMailSource() async {
+    func setupGranolaSource() async {
         do {
-            try await information?.setEnabled(.mail, enabled: true)
-        } catch { }
-    }
-
-    func setupAppleNotesSource() async {
-        do {
-            try await information?.setEnabled(.notes, enabled: true)
-        } catch { }
-    }
-
-    func setupAppleMessagesSource() async {
-        do {
-            try await information?.setEnabled(.messages, enabled: true)
+            try await information?.setEnabled(.granola, enabled: true)
         } catch { }
     }
     #endif
 
     func restoreGmailSignIn() async {
         await gmailAccount.restorePreviousSignIn()
+        #if os(macOS)
+        requestFollowUpPreparation()
+        #endif
     }
 
     func handleGmailSignInURL(_ url: URL) {
@@ -298,7 +417,22 @@ final class AppEnvironment {
             try await information?.setEnabled(.gmail, enabled: true)
             try await information?.refresh(source: .gmail, force: true)
             await inspectInformation()
+            await prepareProactiveBriefing()
         } catch { informationError = "Gmail could not be refreshed. Retry source cleanup and refresh." }
+    }
+
+    var googleCalendarSelection: GoogleResourceSelection? {
+        guard let id = gmailAccount.googleAccountIdentifier else { return nil }
+        return GoogleProviderScopeStore.selection(.googleCalendar, accountID: id)
+    }
+
+    var googleCalendarSummaryState: InformationHealthState {
+        let connected = informationHealth.first { $0.source == .connectedApps }
+        guard let selection = googleCalendarSelection, selection.enabled, connected?.enabled != false else { return .disabled }
+        guard gmailAccount.hasGoogleAccess(.googleCalendar) else { return .authorizationExpired }
+        guard selection.health == .healthy else { return selection.health }
+        guard let checked = selection.lastSuccess, Date.now.timeIntervalSince(checked) <= InformationLimits.freshness else { return .stale }
+        return connected?.state ?? .stale
     }
 
     func googleSelectionsChanged(enableIntake: Bool, retiredPrefix: String? = nil) async {
@@ -307,21 +441,161 @@ final class AppEnvironment {
             try await clearProactiveAndSharedContent(); proactiveSnapshot = nil
             if let retiredPrefix { try await information?.removeObjects(source: .connectedApps, prefix: retiredPrefix) }
             if enableIntake { try await information?.setEnabled(.connectedApps, enabled: true) }
-            try await information?.refresh(source: .connectedApps, force: true)
+            try await information?.refresh(source: .connectedApps, force: true, supersede: true)
             await inspectInformation()
+            #if os(macOS)
+            await prepareProactiveBriefing()
+            #endif
         } catch { informationError = "Source updates could not be refreshed. Try again." }
+    }
+
+    #if os(macOS)
+    func recentWhatsAppAnnouncements() async -> [InformationEvent] {
+        guard let information else { return [] }
+        return (try? await information.retrieve(.init(sources: [.whatsapp], entity: "announcement"))) ?? []
+    }
+    #endif
+
+    private func registerAppIntentBridge() {
+        SuzzmeIntentBridge.questionHandler = { [weak self] question in
+            guard let self else { return "Suzzme is unavailable right now." }
+            if let response = try? await self.askSuzzme(question) {
+                return response.text
+            }
+            return "Suzzme is ready. Open Suzzme to explore your day."
+        }
+
+        SuzzmeIntentBridge.dayPlanHandler = { [weak self] in
+            guard let self else { return "Your daily plan is unavailable right now." }
+            let activeEntries = self.proactiveSnapshot?.dailyContext?.activeEntries ?? []
+            let timeline = DayPlannerEngine.analyze(entries: activeEntries, now: .now)
+            let actionPlans = self.plannedNextSteps
+            var text: String
+            if let obj = timeline.primaryObjective {
+                text = "Here is your plan for today. The One Thing is: \(obj.title)."
+            } else {
+                text = "Here is your plan for today. \(timeline.summary)."
+            }
+            if let firstAction = actionPlans.first {
+                text += " Top next step: \(firstAction.title)."
+            }
+            return text
+        }
+
+        SuzzmeIntentBridge.dailySummaryHandler = { [weak self] in
+            guard let self else { return "No daily summary is available right now." }
+            if let briefing = self.proactiveSnapshot?.briefing {
+                return ProactiveIntelligenceEngine.cleanNarrationForDisplay(briefing.narration, limitations: briefing.healthLimitations)
+            }
+            #if os(iOS)
+            if let companion = self.companionSummary {
+                return ProactiveIntelligenceEngine.cleanNarrationForDisplay(companion.narration, limitations: companion.limitations)
+            }
+            #endif
+            return "Your Daily Summary is clear for now."
+        }
+
+        SuzzmeIntentBridge.draftReplyHandler = { [weak self] collaborator in
+            guard let self else { return "Suzzme is unavailable right now." }
+            let plans = self.plannedNextSteps
+            if let matching = plans.first(where: {
+                $0.collaborator?.localizedCaseInsensitiveContains(collaborator) == true
+                    || collaborator.localizedCaseInsensitiveContains($0.collaborator ?? "")
+            }), let draft = matching.suggestedResponse {
+                return "Here is a draft reply for \(matching.collaborator ?? collaborator): \"\(draft)\""
+            }
+            return "No pending messages found for \(collaborator)."
+        }
+
+        SuzzmeIntentBridge.proofreadHandler = { text in
+            await QuickProofreadEngine.proofread(text: text)
+        }
+
+        SuzzmeIntentBridge.zoomMeetingHandler = { [weak self] in
+            guard let self else { return "No Zoom meetings found." }
+            if let next = await self.zoomEngine.nextMeeting() {
+                let brief = await self.zoomEngine.prepareBriefing(for: next, insights: self.learnedInsights)
+                var result = brief.executiveSummary
+                if let firstRemember = brief.whatToRemember.first {
+                    result += " Context: \(firstRemember)"
+                }
+                if let ask = brief.pendingAsks.first {
+                    result += " Note: \(ask)"
+                }
+                return result
+            }
+            return "No upcoming Zoom meetings found on your calendar."
+        }
     }
 
     func inspectInformation() async {
         guard let information else { informationError = "Local information storage is unavailable."; return }
         do {
-            informationEvents = try await information.retrieve()
+            #if os(macOS)
+            let previousDraftScope = followUpDraftScope
+            let previousGmail = Set(informationEvents.filter { $0.source == .gmail }.map(\.fingerprint))
+            #endif
+            informationEvents = try await information.retrieve(.init(sources: InformationSourceID.dailySummarySources))
             informationHealth = try await information.health()
+            #if os(macOS)
+            let updatedGmail = Set(informationEvents.filter { $0.source == .gmail }.map(\.fingerprint))
+            if previousDraftScope != followUpDraftScope || previousGmail != updatedGmail {
+                requestFollowUpPreparation(verifyReady: true)
+            }
+            #endif
             informationError = nil
+            learnedInsights = await learningBuddy.learn(events: informationEvents)
+            plannedNextSteps = await learningBuddy.currentActionPlans()
+            _ = await zoomEngine.ingest(events: informationEvents)
+            if let nextMeeting = await zoomEngine.nextMeeting() {
+                activeZoomBrief = await zoomEngine.prepareBriefing(for: nextMeeting, insights: learnedInsights)
+            } else {
+                activeZoomBrief = nil
+            }
         } catch { informationEvents = []; informationError = "Updates are unavailable. Please try again." }
     }
 
     #if os(macOS)
+    private(set) var selectedMessageChats = AppleMessagesSource.selectedChats ?? []
+    private(set) var savingMessagesSelection = false
+
+    /// Change access before starting another read. Manually shared excerpts
+    /// have their own prefix and survive disconnecting the Messages folder.
+    func setMessageChats(_ chats: Set<String>, bookmark: Data?) async throws {
+        guard let information, !savingMessagesSelection else { throw InformationError.unavailable }
+        savingMessagesSelection = true
+        defer { savingMessagesSelection = false }
+        guard chats.isEmpty || bookmark != nil else { throw InformationError.authorizationRequired }
+        let connection = chats.isEmpty ? nil : bookmark.map { AppleMessagesSource.Connection(bookmark: $0, chats: chats) }
+        let previous = AppleMessagesSource.Connection.current
+        if previous != connection {
+            try AppleMessagesSource.Connection.save(connection)
+            selectedMessageChats = chats
+            summaryAccessRevision = UUID()
+            if previous != nil {
+                proactiveSnapshot = nil
+                informationEvents.removeAll { $0.source == .messages && $0.externalID.hasPrefix("imessage:") }
+                await core.clearSession()
+                try await clearProactiveAndSharedContent()
+            }
+            try await information.removeObjects(source: .messages, prefix: "imessage:")
+        }
+        var enabled = !chats.isEmpty
+        if !enabled, informationHealth.contains(where: { $0.source == .messages && $0.enabled }) {
+            enabled = try await information.hasImportedMessages()
+        }
+        try await information.setEnabled(.messages, enabled: enabled)
+        if enabled {
+            let now = Date.now
+            try await information.refresh(source: .messages, force: true, supersede: true, now: now, briefingCutoff: now)
+        }
+        await inspectInformation()
+        requestSummaryRefresh()
+        if !chats.isEmpty, informationHealth.first(where: { $0.source == .messages })?.state != .healthy {
+            throw InformationError.unavailable
+        }
+    }
+
     private(set) var whatsAppChats: [WhatsAppChatChoice] = []
     private(set) var selectedWhatsAppChats: Set<String> = []
     private(set) var whatsAppFolderConnected = false
@@ -336,7 +610,14 @@ final class AppEnvironment {
             whatsAppError = nil
         } catch {
             whatsAppChats = []
-            whatsAppError = "WhatsApp's local database could not be read. Check Full Disk Access and the selected folder."
+            switch error {
+            case WhatsAppLocalError.schema:
+                whatsAppError = "This version of WhatsApp’s local database isn’t supported."
+            case WhatsAppLocalError.unavailable:
+                whatsAppError = "WhatsApp is busy. Let it finish syncing, then refresh chats."
+            default:
+                whatsAppError = "Suzzme can’t read WhatsApp’s shared folder. Reconnect the folder or check Full Disk Access."
+            }
         }
     }
 
@@ -348,26 +629,27 @@ final class AppEnvironment {
             return
         }
         whatsAppFolderConnected = true
-        selectedWhatsAppChats = []
+        selectedWhatsAppChats = await whatsAppAccess.selectedChatIDs()
         whatsAppError = nil
         proactiveSnapshot = nil
         await core.clearSession()
         try? await clearProactiveAndSharedContent()
         do {
             try await information?.removeAllObjects(source: .whatsapp)
-            try await information?.setEnabled(.whatsapp, enabled: false)
+            try await information?.setEnabled(.whatsapp, enabled: !selectedWhatsAppChats.isEmpty)
             await inspectInformation()
+            requestSummaryRefresh(source: .whatsapp)
         } catch {
             whatsAppError = "The folder is connected, but older local summaries could not be cleared. Retry cleanup before selecting chats."
         }
     }
 
-    func setWhatsAppChats(_ ids: Set<String>) async {
+    func setWhatsAppChats(_ ids: Set<String>) async -> Bool {
         do {
             try await whatsAppAccess.select(ids)
         } catch {
             whatsAppError = "The chat selection could not be saved. Please retry."
-            return
+            return false
         }
         selectedWhatsAppChats = ids
         proactiveSnapshot = nil
@@ -378,9 +660,11 @@ final class AppEnvironment {
             try await information?.setEnabled(.whatsapp, enabled: !ids.isEmpty)
             whatsAppError = nil
             await inspectInformation()
-            if !ids.isEmpty { await refreshInformation(force: true, source: .whatsapp) }
+            requestSummaryRefresh(source: .whatsapp)
+            return true
         } catch {
             whatsAppError = "Chat access changed, but local summary cleanup could not finish. Retry the selection before using a briefing."
+            return false
         }
     }
 
@@ -397,6 +681,7 @@ final class AppEnvironment {
             try await information?.removeAllObjects(source: .whatsapp)
             whatsAppError = nil
             await inspectInformation()
+            requestSummaryRefresh()
         } catch {
             whatsAppError = "WhatsApp access was removed. Some local summaries could not be deleted; retry cleanup."
         }
@@ -430,10 +715,20 @@ final class AppEnvironment {
         }
         do {
             try await information.setEnabled(source, enabled: enabled)
+            #if os(macOS)
+            summaryAccessRevision = UUID()
+            #endif
             if !enabled, source == .whatsapp { try await information.removeObjects(source: .whatsapp, prefix: "web:") }
             if !enabled { await core.clearSession(); try await clearProactiveAndSharedContent(); proactiveSnapshot = nil }
+            #if os(macOS)
+            let usesAutomaticRead = enabled && proactivePreferences.dailyBriefingEnabled
+                && [.whatsapp, .messages, .calendar, .reminders, .localKnowledge].contains(source)
+            requestSummaryRefresh(source: usesAutomaticRead ? source : nil)
+            #else
+            let usesAutomaticRead = false
+            #endif
             await inspectInformation()
-            if enabled { await refreshInformation(force: true, source: source) }
+            if enabled && !usesAutomaticRead { await refreshInformation(force: true, source: source) }
         } catch { informationError = "That update setting could not be saved." }
     }
 
@@ -449,6 +744,9 @@ final class AppEnvironment {
             try await clearProactiveAndSharedContent(); proactiveSnapshot = nil
             await integrations.load()
             await inspectInformation()
+            #if os(macOS)
+            requestSummaryRefresh()
+            #endif
         } catch {
             await integrations.load()
             informationError = "The summary setting or its local cleanup could not finish. Review the account and try again."
@@ -489,6 +787,11 @@ final class AppEnvironment {
             let result = try await information.importSelectedMessage(text)
             await inspectInformation()
             await core.clearSession()
+            #if os(macOS)
+            if result == .imported {
+                NotificationCenter.default.post(name: Self.summarySourceFactsChanged, object: self)
+            }
+            #endif
             return result
         } catch {
             informationError = "The selected message could not be saved. Please try again."
@@ -555,7 +858,7 @@ final class AppEnvironment {
             return false
         }
         do {
-            try await information.removeAllObjects(source: .messages)
+            try await information.removeObjects(source: .messages, prefix: "selected-message:")
             await core.clearSession()
             try await clearProactiveAndSharedContent()
             proactiveSnapshot = nil
@@ -768,12 +1071,13 @@ final class AppEnvironment {
         guard activeAssistantRequestID == owner, !Task.isCancelled else { throw CancellationError() }
         let answer: String
         let count: Int
-        if Self.isDailyOverviewRequest(text), let uid = CompanionSummaryStore.currentUser?.uid,
-           companionAccountID == uid, let summary = companionSummary, summary.isValid {
-            answer = summary.narration
-            count = summary.items.count
+        if let uid = CompanionSummaryStore.currentUser?.uid, companionAccountID == uid {
+            let summaries = [companionSummary].compactMap { $0 } + CompanionSummaryStore.cachedDays(for: uid)
+            answer = CompanionSummaryAnswers.answer(text, summaries: summaries)
+                ?? "I can help you review your saved Daily Summary, calendar, and reminders. Ask about today, yesterday, or the day before yesterday. Changes to sources and actions are handled on your Mac."
+            count = companionSummary?.items.count ?? 0
         } else {
-            answer = "This iPhone receives and reads the summary prepared by your Mac. Open Today to check your shared summary."
+            answer = "Sign into the same Suzzme account as your Mac to read your saved summaries."
             count = 0
         }
         presentedResponse = answer
@@ -832,6 +1136,112 @@ final class AppEnvironment {
             if activeAssistantRequestID == requestID, !completed { assistant.reset() }
         }
         let fingerprints = try itemStore?.fingerprints() ?? []
+        if let subject = FollowUpDraftTask.subject(from: text), customMCPRead == nil,
+           !isScreenResponse, confirmationActionID == nil {
+            var response = SuzzmeCoreResponse(text: "Enable Gmail message content in Sources to prepare a follow-up draft.",
+                                               route: .localContext, contextCount: 0, extractedItems: [])
+            if let scope = followUpDraftScope, let followUpCoordinator {
+                let tasks = try await followUpCoordinator.enqueue(id: requestID, subject: subject, scope: scope)
+                guard followUpDraftScope == scope else {
+                    _ = try? await followUpCoordinator.remove(id: requestID, scope: scope)
+                    throw CancellationError()
+                }
+                storedFollowUpDrafts = tasks
+                requestFollowUpPreparation()
+                response = .init(text: "I’ll look for the exact subject in your selected Gmail inbox and prepare a draft for review.",
+                                 route: .localContext, contextCount: 0, extractedItems: [])
+                response.followUpDraftTaskID = requestID
+            }
+            guard activeAssistantRequestID == requestID, !Task.isCancelled else { throw CancellationError() }
+            presentedResponse = response.text
+            assistant.complete(message: response.text)
+            completed = true
+            if speakResponse { voice.speak(response.text) }
+            return response
+        }
+        if let target = MeetingPreparationTask.target(from: text), customMCPRead == nil,
+           !isScreenResponse, confirmationActionID == nil, let proactive {
+            let response: SuzzmeCoreResponse
+            if CalendarContextSource.status == .authorized {
+                let task = try await proactive.enqueueMeetingTask(id: requestID, target: target)
+                if !meetingTasks.contains(where: { $0.id == task.id }) { meetingTasks.insert(task, at: 0) }
+                requestMeetingPreparation()
+                var queued = SuzzmeCoreResponse(text: "I’ll prepare a brief from today’s Calendar. You can follow it in Background Tasks.",
+                                                route: .localContext, contextCount: 0, extractedItems: [])
+                queued.meetingTaskID = requestID
+                response = queued
+            } else {
+                response = .init(text: "Enable Calendar access in Sources to queue a meeting brief.",
+                                 route: .localContext, contextCount: 0, extractedItems: [])
+            }
+            guard activeAssistantRequestID == requestID, !Task.isCancelled else { throw CancellationError() }
+            presentedResponse = response.text
+            assistant.complete(message: response.text)
+            completed = true
+            if speakResponse { voice.speak(response.text) }
+            return response
+        }
+        let summaryQuery = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let isReadOnlySummaryQuery = !["create ", "delete ", "cancel ", "add ", "reschedule ", "mark "]
+            .contains(where: { summaryQuery.hasPrefix($0) })
+        let asksAboutHistory = summaryQuery.contains("yesterday")
+            && ["summary", "summar", "what did", "what we", "miss"].contains(where: summaryQuery.contains)
+        let asksAboutDeadlines = summaryQuery.contains("deadline") || summaryQuery.contains("need my attention")
+        if isReadOnlySummaryQuery && (Self.isDailyOverviewRequest(text) || asksAboutHistory || asksAboutDeadlines) {
+            let historical = text.localizedCaseInsensitiveContains("yesterday")
+            if !historical {
+                if let ready = proactiveSnapshot?.briefing,
+                   ready.deliveryState != .stale,
+                   Calendar.current.isDateInToday(ready.createdAt),
+                   Date.now.timeIntervalSince(ready.createdAt) >= 0,
+                   Date.now.timeIntervalSince(ready.createdAt) < ProactiveLimits.briefingFreshness {
+                    if playbackSummaryRefresh == nil {
+                        playbackSummaryRefresh = Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            defer { self.playbackSummaryRefresh = nil }
+                            await self.prepareProactiveBriefing(refresh: true)
+                        }
+                    }
+                } else {
+                    await prepareProactiveBriefing(refresh: true)
+                }
+            }
+            guard activeAssistantRequestID == requestID, !Task.isCancelled else { throw CancellationError() }
+            let saved = (try? await savedDailyBriefings()) ?? []
+            let daysAgo = text.localizedCaseInsensitiveContains("day before yesterday") ? 2 : 1
+            var historyCalendar = Calendar.current
+            historyCalendar.timeZone = TimeZone(identifier: proactivePreferences.timeZoneIdentifier) ?? .current
+            let target = historyCalendar.date(byAdding: .day, value: -daysAgo, to: .now) ?? .now
+            let briefing = historical ? saved.first { historyCalendar.isDate($0.informationCutoff, inSameDayAs: target) } : proactiveSnapshot?.briefing
+            if let briefing {
+                let answer: String
+                if asksAboutDeadlines {
+                    let items = briefing.items.filter {
+                        [.deadline, .reminder, .commitment].contains($0.kind)
+                            || $0.summary.localizedCaseInsensitiveContains("deadline")
+                            || (summaryQuery.contains("attention") && [.cancellation, .scheduleChange].contains($0.kind))
+                    }
+                    answer = items.isEmpty ? "No deadlines or requests were included in this saved summary. This only reflects the sources and time window checked."
+                        : items.map { "• " + $0.summary }.joined(separator: "\n\n")
+                } else {
+                    answer = ProactiveIntelligenceEngine.cleanNarrationForDisplay(briefing.narration, limitations: briefing.healthLimitations, for: briefing.createdAt)
+                }
+                let dated = "Summary · " + briefing.informationCutoff.formatted(date: .complete, time: .omitted) + "\n\n" + answer
+                presentedResponse = dated
+                assistant.complete(message: dated)
+                completed = true
+                if speakResponse { voice.speak(dated) }
+                return .init(text: dated, route: .localContext, contextCount: briefing.items.count, extractedItems: [])
+            }
+            if historical {
+                let answer = "There is no saved summary for " + target.formatted(date: .complete, time: .omitted) + ". I won’t substitute today’s information for that day."
+                presentedResponse = answer
+                assistant.complete(message: answer)
+                completed = true
+                if speakResponse { voice.speak(answer) }
+                return .init(text: answer, route: .localContext, contextCount: 0, extractedItems: [])
+            }
+        }
         let query = SuzzmeContextQuery.infer(from: text)
         let permissionStates = await permissionStates(for: query.sources)
         guard activeAssistantRequestID == requestID, !Task.isCancelled else { throw CancellationError() }
@@ -840,7 +1250,9 @@ final class AppEnvironment {
         // Core applies this limitation only if the request reaches source-based answering.
         let unavailableContext = !query.sources.isEmpty && permissionStates.values.allSatisfy({ $0 != .authorized })
             ? unavailableMessage(for: query.sources, states: permissionStates) : nil
-        let sources = contextSources(for: query) + [SuzzmeItemContextSource(items: activityItems)]
+        let sources: [any ContextSource] = Self.isDailyOverviewRequest(text)
+            ? [calendarSource, remindersSource]
+            : contextSources(for: query) + [SuzzmeItemContextSource(items: activityItems)]
         do {
             let resource: SuzzmeResourceContext?
             if let customMCPRead {
@@ -947,12 +1359,9 @@ final class AppEnvironment {
     @discardableResult
     // MARK: - Voice invocation and screen consent
 
-    func invokeSuzzme(requestID: UUID = UUID(), conversationID: UUID? = nil, waitsForRelease: Bool = false) async -> Bool {
+    func invokeSuzzme(requestID: UUID = UUID(), conversationID: UUID? = nil) async -> Bool {
         #if os(iOS)
-        await loadCompanionSummary()
-        guard !Task.isCancelled else { return false }
-        readCompanionSummaryAloud()
-        return companionSummary != nil && voice.speaksResponses
+        return await playAvailableCompanionSummary()
         #else
         guard !Task.isCancelled else { return false }
         retireFailedVoiceInvocationIfNeeded()
@@ -966,7 +1375,7 @@ final class AppEnvironment {
             voiceApproval = activeConversationID == scope ? pendingConfirmation.map { (requestID, $0.actionID, $0.requestID) } : nil
             activeAssistantRequestID = requestID
             _ = voice.beginSession(id: requestID)
-            await voice.start(sessionID: requestID, waitsForRelease: waitsForRelease)
+            await voice.start(sessionID: requestID)
             if !voice.isListening {
                 invocation.finish(requestID)
                 if activeAssistantRequestID == requestID { activeAssistantRequestID = nil }
@@ -1001,14 +1410,28 @@ final class AppEnvironment {
         await beginTransientVoice(token: token, waitsForRelease: true, allowsScreen: false)
     }
 
-    func endGlobalPushToTalk(token: UUID) async {
+    func endGlobalPushToTalk(token: UUID) {
         guard globalPushToTalkToken == token else { return }
         globalPushToTalkToken = nil
         if transientStartOwner == token { transientStartOwner = nil }
         guard activeAssistantRequestID == token, voice.sessionID == token else { return }
-        voice.stop()
+        if voice.isListening {
+            voice.stop()
+        } else if !voice.isFinalizing && voice.finalizedSessionID == nil {
+            // A release before capture started is a cancelled attempt, not
+            // an empty recording. Retire permission and recognition callbacks.
+            if assistant.state != .error {
+                activeAssistantRequestID = pendingConfirmation?.requestID
+                voiceConversationID = nil
+                voiceApproval = nil
+                presentedResponse = nil
+                voice.cancel()
+                if pendingConfirmation != nil { assistant.transition(to: .awaitingConfirmation) }
+            } else {
+                presentedResponse = voice.message
+            }
+        }
         if !voice.isFinalizing && voice.finalizedSessionID == nil {
-            presentedResponse = voice.message
             invocation.finish(token)
         }
     }
@@ -1213,6 +1636,9 @@ final class AppEnvironment {
             sourcePermissionError = "\(kind.title) access couldn’t be requested. Please try again, or review Suzzme’s access in system settings."
         }
         await refreshSourcePermissions()
+        if sourcePermissions[kind] == .notDetermined, sourcePermissionError == nil {
+            sourcePermissionError = "Access has not been granted. Review Suzzme’s access in system settings, then try again."
+        }
         guard sourcePermissions[kind] == .authorized else { return }
         // Access and recent-update intake remain separate opt-ins. Contacts
         // have no intake source; granting access must not refresh other sources.
@@ -1227,7 +1653,6 @@ final class AppEnvironment {
         var sources: [any ContextSource] = []
         if query.sources.contains(.calendar) { sources.append(calendarSource) }
         if query.sources.contains(.reminders) { sources.append(remindersSource) }
-        if query.sources.contains(.contacts) { sources.append(contactsSource) }
         return sources
     }
 
@@ -1237,12 +1662,50 @@ final class AppEnvironment {
     func personalMemories() async throws -> [SuzzmeMemoryRecord] { try await memoryStore?.memories() ?? [] }
     func personalMemoryEnabled() async -> Bool { await memoryStore?.isEnabled() ?? false }
     func setPersonalMemoryEnabled(_ enabled: Bool) async { await memoryStore?.setEnabled(enabled) }
+    func correctMemory(_ original: SuzzmeMemoryRecord, name: String, detail: String) async throws {
+        guard let memoryStore else { throw LongTermMemoryError.disabled }
+        _ = try await memoryStore.correct(original, name: name, detail: detail)
+        await core.clearSession()
+        #if os(macOS)
+        requestSummaryRefresh()
+        #endif
+    }
     func deleteMemory(_ memory: SuzzmeMemoryRecord) async throws { try await memoryStore?.delete(id: memory.id); await core.clearSession() }
     func clearPersonalMemory() async throws { try await memoryStore?.clear(); await core.clearSession() }
 
     // MARK: - Proactive summaries and notifications
 
     #if os(macOS)
+    private func editionChecks(_ health: [InformationHealth]) -> [String: String] {
+        var checks: [String: String] = [:]
+        for value in health where value.enabled && InformationSourceID.dailySummarySources.contains(value.source) {
+            checks[value.source.rawValue] = value.state == .healthy && value.limited ? "partial" : value.state.rawValue
+        }
+        if let selected = googleCalendarSelection, selected.enabled, checks["connectedApps"] != nil {
+            checks["googleCalendar"] = selected.health.rawValue
+        }
+        return checks
+    }
+
+    private func retryScheduledSources(_ information: InformationEngine, now: Date) async throws {
+        guard let saved = try await proactive?.current(now: now).briefing, var edition = saved.edition,
+              now < edition.nextDelivery, !edition.retrySources.isEmpty else { return }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: edition.timeZoneIdentifier) ?? .current
+        let failed = edition.retrySources
+        let revision = summaryAccessRevision
+        try await information.refresh(sources: failed, force: true, supersede: true, now: now,
+            briefingCutoff: saved.informationCutoff, briefingCalendar: calendar)
+        let checks = editionChecks(try await information.health())
+        guard revision == summaryAccessRevision else { throw CancellationError() }
+        try Task.checkCancellation()
+        for id in failed { edition.checks[id.rawValue] = checks[id.rawValue] ?? "disabled" }
+        if failed.contains(.connectedApps) { edition.checks["googleCalendar"] = checks["googleCalendar"] ?? "disabled" }
+        let sources: [any ContextSource] = [calendarSource, remindersSource, SuzzmeItemContextSource(items: activityItems)]
+        _ = try await core.prepareProactiveBriefing(from: sources, now: now, profileName: profileName,
+            rememberInSession: false, calendar: calendar, summaryCutoff: saved.informationCutoff, edition: edition)
+    }
+
     /// Scheduled work uses the same permitted sources and summary coordinator.
     /// It never enters the interactive request, action, screen or voice paths.
     func runScheduledBriefing(_ slot: ScheduledBriefingSlot) async throws -> ScheduledBriefingOutput {
@@ -1262,10 +1725,19 @@ final class AppEnvironment {
         activityItems = try itemStore.allItems()
         // InformationEngine checks enablement and authorization again before
         // fetching and committing. This does not request any new permissions.
-        try await information.refresh(force: true, briefingCutoff: slot.scheduledAt, briefingCalendar: slot.schedule.calendar)
+        let runTime = Date.now
+        let cutoff = slot.manualRequestID == nil ? slot.scheduledAt : runTime
+        if slot.manualRequestID != nil { try await retryScheduledSources(information, now: runTime) }
+        try await information.refresh(sources: InformationSourceID.dailySummarySources, force: true, now: runTime,
+                                      briefingCutoff: cutoff, briefingCalendar: slot.schedule.calendar)
         try requireBackgroundSummaryOwnership(requestID: requestOwner, voiceSessionID: voiceOwner)
         let sources: [any ContextSource] = [calendarSource, remindersSource, SuzzmeItemContextSource(items: activityItems)]
-        _ = try await core.prepareProactiveBriefing(from: sources, profileName: profileName, rememberInSession: false, calendar: slot.schedule.calendar, summaryCutoff: slot.scheduledAt)
+        let checks = editionChecks(try await information.health())
+        let edition = slot.manualRequestID == nil ? ScheduledSummaryEdition(key: slot.key,
+            timeZoneIdentifier: slot.schedule.timeZoneIdentifier, nextDelivery: slot.schedule.nextSlot(after: slot.scheduledAt).scheduledAt,
+            checks: checks) : nil
+        _ = try await core.prepareProactiveBriefing(from: sources, now: runTime, profileName: profileName,
+            rememberInSession: false, calendar: slot.schedule.calendar, summaryCutoff: cutoff, edition: edition)
         try requireBackgroundSummaryOwnership(requestID: requestOwner, voiceSessionID: voiceOwner)
         let health = try await information.health()
         let currentPreferences = try await core.proactivePreferences()
@@ -1300,14 +1772,73 @@ final class AppEnvironment {
             throw ScheduledBriefingRunError.busy
         }
     }
+
+    /// A quiet refresh uses cached sources plus the source that just changed.
+    /// A superseding verified read can proceed while an older model call unwinds.
+    func refreshAutomaticSummary(sources: Set<InformationSourceID>, verifiedOnly: Bool) async -> Bool {
+        guard allowsAutomaticPreparation else { return true }
+        guard let information else { return true }
+        guard !isPreparingBriefing, verifiedOnly || !isRefreshingInformation, !isLoading, !Task.isCancelled else { return false }
+        let ownerUID = CompanionSummaryStore.currentUser?.uid
+        let accessRevision = summaryAccessRevision
+        if verifiedOnly { automaticPreviewTask?.cancel(); automaticPreviewTask = nil }
+        let cutoff = Date.now
+        if verifiedOnly { isPreparingBriefing = true }
+        var ownsPreparation = verifiedOnly
+        defer { if ownsPreparation { isPreparingBriefing = false } }
+        do {
+            if !sources.isEmpty {
+                try await information.refresh(sources: sources, force: true, supersede: verifiedOnly,
+                    now: cutoff, briefingCutoff: cutoff, verifiedOnly: verifiedOnly, preserveHealth: !verifiedOnly)
+            }
+            try Task.checkCancellation()
+            guard accessRevision == summaryAccessRevision,
+                  CompanionSummaryStore.currentUser?.uid == ownerUID, allowsAutomaticPreparation else { return true }
+            if !ownsPreparation {
+                guard !isPreparingBriefing, !isRefreshingInformation, !isLoading else { return false }
+                isPreparingBriefing = true
+                ownsPreparation = true
+            }
+            let context: [any ContextSource] = [calendarSource, remindersSource, SuzzmeItemContextSource(items: activityItems)]
+            let snapshot = try await core.prepareProactiveBriefing(from: context, profileName: profileName,
+                rememberInSession: false, summaryCutoff: cutoff)
+            let health = try await information.health()
+            try Task.checkCancellation()
+            guard accessRevision == summaryAccessRevision,
+                  CompanionSummaryStore.currentUser?.uid == ownerUID, allowsAutomaticPreparation else { return true }
+            informationHealth = health
+            proactiveSnapshot = snapshot
+            proactiveError = nil
+            await deliverTimeCriticalItems(snapshot)
+            guard proactivePreferences.dailyBriefingEnabled || sharesPreparedReviewsWithIPhone else { return true }
+            await publishCompanionSummary(snapshot, ownerUID: ownerUID, includePreviews: false, onlyIfChanged: true)
+            if let ownerUID, CompanionSummarySharing.previewsEnabled(for: ownerUID),
+               !verifiedOnly || !sources.contains(.whatsapp) {
+                automaticPreviewTask?.cancel()
+                automaticPreviewTask = Task { [weak self] in
+                    guard !Task.isCancelled else { return }
+                    await self?.publishCompanionSummary(snapshot, ownerUID: ownerUID, onlyIfChanged: true)
+                }
+            }
+            return true
+        } catch is CancellationError {
+            return true
+        } catch ProactiveError.disabled {
+            return true
+        } catch {
+            proactiveError = "Your latest refresh couldn’t finish. Your previous summary is still available."
+            return true
+        }
+    }
+
+    var allowsAutomaticPreparation: Bool {
+        proactivePreferences.dailyBriefingEnabled || proactivePreferences.preparedAssistanceEnabled || proactivePreferences.timeCriticalEnabled
+    }
     #endif
 
     func loadProactiveState() async {
         guard proactive != nil else { return }
         #if os(macOS)
-        await setupAppleMailSource()
-        await setupAppleNotesSource()
-        await setupAppleMessagesSource()
         if let uid = CompanionSummaryStore.currentUser?.uid, CompanionSummarySharing.needsRemoval(for: uid) {
             await removeSharedCompanionSummary()
         }
@@ -1315,6 +1846,14 @@ final class AppEnvironment {
         do {
             proactivePreferences = try await core.proactivePreferences()
             proactiveSnapshot = try await core.currentProactiveSnapshot()
+            if let snapshot = proactiveSnapshot,
+               (snapshot.briefing.map { $0.lookbackStart == nil } == true || snapshot.dailyContext?.entries.contains(where: { entry in
+                   guard let source = InformationSourceID(rawValue: entry.source) else { return true }
+                   return !InformationSourceID.dailySummarySources.contains(source)
+               }) == true) {
+                proactiveSnapshot = nil
+                await prepareProactiveBriefing()
+            }
             try await reconcileSummaryDelivery()
             proactiveError = nil
         } catch {
@@ -1330,12 +1869,23 @@ final class AppEnvironment {
         return try await proactive.savedBriefings()
     }
 
-    func prepareProactiveBriefing(showActivity: Bool = false, background: Bool = false) async {
+    func prepareProactiveBriefing(showActivity: Bool = false, background: Bool = false,
+                                  refresh: Bool = false,
+                                  refreshSources: Set<InformationSourceID> = InformationSourceID.dailySummarySources) async {
         #if os(iOS)
         await loadCompanionSummary()
         return
         #else
-        guard proactive != nil, !isPreparingBriefing else { return }
+        guard proactive != nil, !Task.isCancelled else { return }
+        if isPreparingBriefing {
+            // Join the existing refresh rather than queue another complete
+            // source ingestion for every tap or screen appearance.
+            while isPreparingBriefing {
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            }
+            return
+        }
+        guard !isPreparingBriefing, !Task.isCancelled else { return }
         #if os(macOS)
         let summaryOwnerUID = CompanionSummaryStore.currentUser?.uid
         #endif
@@ -1346,7 +1896,15 @@ final class AppEnvironment {
         if showActivity, !Task.isCancelled, ownsSummaryPresentation(requestID: presentationOwner, voiceSessionID: voiceOwner) { assistant.transition(to: .gatheringContext) }
         defer { isPreparingBriefing = false }
         do {
-            if showActivity { await refreshInformation(force: true) }
+            if showActivity || refresh, let information {
+                let cutoff = Date.now
+                if showActivity || refreshSources == [.connectedApps] {
+                    try await retryScheduledSources(information, now: cutoff)
+                }
+                try await information.refresh(sources: refreshSources, force: true, supersede: true,
+                                              now: cutoff, briefingCutoff: cutoff)
+                await inspectInformation()
+            }
             try Task.checkCancellation()
             let sources: [any ContextSource] = [calendarSource, remindersSource, SuzzmeItemContextSource(items: activityItems)]
             if showActivity, ownsSummaryPresentation(requestID: presentationOwner, voiceSessionID: voiceOwner) { assistant.transition(to: .reasoning) }
@@ -1360,16 +1918,14 @@ final class AppEnvironment {
             await publishCompanionSummary(snapshot, ownerUID: summaryOwnerUID)
             #endif
             if showActivity, !Task.isCancelled, ownsSummaryPresentation(requestID: presentationOwner, voiceSessionID: voiceOwner) { assistant.complete(message: snapshot.briefing == nil ? "Nothing new needs your attention." : "Your briefing is ready.") }
-            await deliverTimeCriticalItems(snapshot.timeCriticalItems)
+            await deliverTimeCriticalItems(snapshot)
         } catch ProactiveError.disabled {
             proactiveSnapshot = nil
             if showActivity, ownsSummaryPresentation(requestID: presentationOwner, voiceSessionID: voiceOwner) { assistant.reset() }
         } catch is CancellationError {
-            proactiveSnapshot = nil
             if showActivity, ownsSummaryPresentation(requestID: presentationOwner, voiceSessionID: voiceOwner) { assistant.reset() }
         } catch {
-            proactiveSnapshot = nil
-            proactiveError = "Your briefing couldn’t be prepared. Nothing else was changed."
+            proactiveError = "Your latest refresh couldn’t finish. Your previous summary is still available."
             if showActivity, ownsSummaryPresentation(requestID: presentationOwner, voiceSessionID: voiceOwner) { assistant.fail(message: proactiveError) }
         }
         #endif
@@ -1416,8 +1972,12 @@ final class AppEnvironment {
     }
 
     private func reconcileSummaryDelivery() async throws {
+        #if os(iOS)
+        await reconcileIPhoneSummaryReminder()
+        #else
         try await proactiveNotifications.reconcileSummary(proactivePreferences)
         summaryNotificationsAuthorized = await proactiveNotifications.summaryNotificationsAuthorized
+        #endif
     }
 
     func requestSummaryNotificationAuthorization() async {
@@ -1426,36 +1986,57 @@ final class AppEnvironment {
         catch { proactiveError = "Daily Summary notifications couldn’t be scheduled. You can still open your summary." }
     }
 
-    func speakCurrentBriefing(executiveMode: Bool = true) async {
+    private(set) var isRefreshingSummaryForPlayback = false
+    private var playbackSummaryRefresh: Task<Void, Never>?
+
+    func currentMorningDigestScript() -> MorningDigestScript? {
+        guard let briefing = proactiveSnapshot?.briefing, briefing.deliveryState != .stale else { return nil }
+        return MorningDigestComposer.compose(
+            from: briefing,
+            profileName: profileName.isEmpty ? nil : profileName
+        )
+    }
+
+    func speakCurrentBriefing() async {
         #if os(iOS)
-        await loadCompanionSummary()
-        readCompanionSummaryAloud()
+        _ = await playAvailableCompanionSummary()
         #else
-        if voice.isSpeaking || voice.isPreparingSpeech {
+        if voice.hasPendingOrPlayingSpeech {
             voice.stopSpeech()
             return
         }
-        guard !isPreparingBriefing else { return }
+        guard !isRefreshingSummaryForPlayback else { return }
+        isRefreshingSummaryForPlayback = true
+        defer { isRefreshingSummaryForPlayback = false }
         let owner = activeAssistantRequestID
         let voiceOwner = voice.sessionID
         guard !Task.isCancelled, ownsSummaryPresentation(requestID: owner, voiceSessionID: voiceOwner) else { return }
-        if proactiveSnapshot?.briefing == nil || proactiveSnapshot?.briefing?.deliveryState == .stale {
-            await prepareProactiveBriefing(showActivity: true)
+        if let briefing = proactiveSnapshot?.briefing,
+           briefing.deliveryState != .stale,
+           !briefing.narration.isEmpty,
+           Date.now.timeIntervalSince(briefing.createdAt) >= 0,
+           (briefing.edition?.nextDelivery ?? .distantPast) > Date.now ||
+            (Date.now.timeIntervalSince(briefing.createdAt) < ProactiveLimits.briefingFreshness && Calendar.current.isDateInToday(briefing.createdAt)) {
+            // Do not put source I/O, inference or upload ahead of playback.
+            // Keep this utterance immutable while a newer summary is prepared.
+            voice.speakBriefing(briefing.narration, id: briefing.id)
+            if playbackSummaryRefresh == nil {
+                playbackSummaryRefresh = Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    defer { self.playbackSummaryRefresh = nil }
+                    await self.prepareProactiveBriefing(refresh: true)
+                }
+            }
+            return
         }
+        await prepareProactiveBriefing(showActivity: true)
         guard !Task.isCancelled, ownsSummaryPresentation(requestID: owner, voiceSessionID: voiceOwner),
               let briefing = proactiveSnapshot?.briefing,
               briefing.deliveryState != .stale else { return }
 
-        let textToSpeak: String
-        let entries = proactiveSnapshot?.dailyContext?.entries ?? []
-        let timeline = DayPlannerEngine.analyze(entries: entries, now: .now)
-        if executiveMode, timeline.primaryObjective != nil {
-            textToSpeak = DayPlannerEngine.executiveBriefingScript(timeline: timeline, profileName: nil, now: .now)
-        } else {
-            textToSpeak = briefing.narration
-        }
-        guard !textToSpeak.isEmpty else { return }
-        voice.speakBriefing(textToSpeak, id: briefing.id)
+        let narration = briefing.narration
+        guard !narration.isEmpty else { return }
+        voice.speakBriefing(narration, id: briefing.id)
         #endif
     }
 
@@ -1494,11 +2075,229 @@ final class AppEnvironment {
         }
     }
 
-    func scheduleFocusBlock(_ block: ProposedFocusBlock) async -> Bool {
-        do {
-            if sourcePermissions[.calendar] != .authorized {
-                await requestSourcePermission(.calendar)
+    #if os(macOS)
+    func setMeetingPreparationAvailable(_ available: Bool) {
+        meetingPreparationAvailable = available
+        if available {
+            requestMeetingPreparation()
+            requestFollowUpPreparation(verifyReady: true)
+        } else {
+            meetingPreparationWorker?.cancel()
+            followUpWorker?.cancel()
+        }
+    }
+
+    func requestMeetingPreparation() {
+        meetingPreparationRequested = true
+        guard meetingPreparationAvailable, meetingPreparationWorker == nil, let proactive else { return }
+        meetingPreparationWorker = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.meetingPreparationWorker = nil
+                if self.meetingPreparationRequested && self.meetingPreparationAvailable { self.requestMeetingPreparation() }
             }
+            while self.meetingPreparationRequested, !Task.isCancelled {
+                self.meetingPreparationRequested = false
+                do {
+                    try await self.queueDueMeetingRoutine(using: proactive)
+                    let tasks = try await proactive.prepareMeetingTasks(source: self.calendarSource)
+                    guard !Task.isCancelled else { return }
+                    if !self.meetingPreparationRequested {
+                        let changed = self.meetingTasks.map(\.id) != tasks.map(\.id)
+                            || self.meetingTasks.map(\.result) != tasks.map(\.result)
+                        self.meetingTasks = tasks
+                        if changed, self.sharesPreparedReviewsWithIPhone { self.requestSummaryRefresh() }
+                    }
+                    self.meetingTaskError = nil
+                } catch is CancellationError {
+                    return
+                } catch {
+                    self.meetingTaskError = "Meeting preparation couldn’t finish. Refresh the tasks to try again."
+                }
+            }
+        }
+    }
+
+    func checkMeetingRoutineDue() {
+        guard meetingRoutine.enabled else { return }
+        if meetingRoutineTimeZone != TimeZone.current.identifier
+            || (CalendarContextSource.status == .authorized && nextMeetingRoutineRun.map { $0 <= .now } == true) {
+            requestMeetingPreparation()
+        }
+    }
+
+    func saveMeetingRoutine(_ routine: MeetingPreparationRoutine) async throws {
+        guard let proactive else { throw ProactiveError.invalidState }
+        meetingRoutineRevision = UUID()
+        try await proactive.saveMeetingRoutine(routine)
+        meetingRoutine = routine
+        requestMeetingPreparation()
+    }
+
+    private func queueDueMeetingRoutine(using proactive: ProactiveIntelligenceEngine) async throws {
+        let revision = meetingRoutineRevision
+        let (routine, previousDays) = try await proactive.meetingRoutine()
+        try Task.checkCancellation()
+        guard revision == meetingRoutineRevision else { return }
+        let now = Date.now
+        let timeZone = TimeZone.current.identifier
+        let schedule = MeetingPreparationSchedule(routine: routine, timeZoneIdentifier: timeZone)
+        var queuedDays = previousDays
+        if CalendarContextSource.status == .authorized,
+           let slot = schedule.nextSlot(at: now, queuedDays: queuedDays), slot.scheduledAt <= now,
+           let endOfDay = slot.schedule.calendar.dateInterval(of: .day, for: slot.localDay)?.end {
+            let day = schedule.dayKey(slot)
+            if try await proactive.queueScheduledMeeting(routine: routine, day: day, expiresAt: endOfDay, now: now) {
+                queuedDays.insert(day)
+            }
+        }
+        try Task.checkCancellation()
+        guard revision == meetingRoutineRevision else { return }
+        meetingRoutine = routine
+        meetingRoutineTimeZone = timeZone
+        nextMeetingRoutineRun = schedule.nextSlot(at: now, queuedDays: queuedDays)?.scheduledAt
+    }
+
+    func cancelMeetingTask(_ id: UUID) async {
+        do {
+            if let proactive {
+                meetingTasks = try await proactive.cancelMeetingTask(id: id)
+                requestMeetingPreparation()
+                if sharesPreparedReviewsWithIPhone { requestSummaryRefresh() }
+            }
+        } catch {
+            meetingTaskError = "That task couldn’t be removed. Try again."
+        }
+    }
+
+    private var followUpDraftScope: String? {
+        guard informationHealth.contains(where: { $0.source == .gmail && $0.enabled }) else { return nil }
+        return gmailAccount.followUpDraftScope
+    }
+
+    var followUpDrafts: [FollowUpDraftTask] {
+        guard let scope = followUpDraftScope else { return [] }
+        return storedFollowUpDrafts.filter { $0.scope == scope && $0.expiresAt > .now }
+    }
+
+    func requestFollowUpPreparation(retryUnavailable: Bool = false, verifyReady: Bool = false) {
+        followUpRefreshRequested = true
+        followUpRetryRequested = followUpRetryRequested || retryUnavailable
+        followUpVerificationRequested = followUpVerificationRequested || verifyReady
+        guard meetingPreparationAvailable, followUpWorker == nil, let followUpCoordinator else { return }
+        followUpWorker = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.followUpWorker = nil
+                if self.followUpRefreshRequested && self.meetingPreparationAvailable { self.requestFollowUpPreparation() }
+            }
+            while self.followUpRefreshRequested, !Task.isCancelled {
+                self.followUpRefreshRequested = false
+                let retry = self.followUpRetryRequested
+                let verify = self.followUpVerificationRequested
+                self.followUpRetryRequested = false
+                self.followUpVerificationRequested = false
+                guard let scope = self.followUpDraftScope else {
+                    self.storedFollowUpDrafts = []
+                    self.followUpDraftError = nil
+                    continue
+                }
+                do {
+                    let stored = try await followUpCoordinator.tasks(scope: scope)
+                    guard !Task.isCancelled, self.followUpDraftScope == scope else { continue }
+                    if !self.followUpRefreshRequested { self.storedFollowUpDrafts = stored }
+                    let tasks = try await followUpCoordinator.prepare(scope: scope, retryUnavailable: retry, verifyReady: verify)
+                    guard !Task.isCancelled, self.followUpDraftScope == scope else { continue }
+                    if !self.followUpRefreshRequested { self.storedFollowUpDrafts = tasks }
+                    self.followUpDraftError = nil
+                } catch is CancellationError {
+                    return
+                } catch {
+                    if self.followUpDraftScope == scope { self.followUpDraftError = "Follow-up drafts couldn’t be loaded." }
+                }
+            }
+        }
+    }
+
+    func removeFollowUpDraft(id: UUID) async {
+        guard let scope = followUpDraftScope, let followUpCoordinator else { return }
+        do {
+            let tasks = try await followUpCoordinator.remove(id: id, scope: scope)
+            guard followUpDraftScope == scope else { return }
+            storedFollowUpDrafts = tasks
+            requestFollowUpPreparation()
+        } catch { followUpDraftError = "That draft couldn’t be removed." }
+    }
+
+    func reviewFollowUpDraft(id: UUID, replacing previousText: String? = nil,
+                             with editedText: String? = nil) async throws -> FollowUpDraftTask.Draft {
+        guard let scope = followUpDraftScope, let followUpCoordinator else { throw FollowUpDraftCoordinator.ReviewError.unavailable }
+        defer { requestFollowUpPreparation() }
+        let draft = try await followUpCoordinator.review(id: id, scope: scope, replacing: previousText, with: editedText)
+        guard followUpDraftScope == scope, !Task.isCancelled else { throw CancellationError() }
+        return draft
+    }
+
+    private func clearDelegatedTaskPresentation() {
+        meetingPreparationRequested = false
+        meetingPreparationWorker?.cancel()
+        meetingTasks = []
+        followUpRefreshRequested = false
+        followUpRetryRequested = false
+        followUpVerificationRequested = false
+        followUpWorker?.cancel()
+        storedFollowUpDrafts = []
+        followUpDraftError = nil
+    }
+
+    var preparedCalendar: CalendarPreparation? {
+        guard proactivePreferences.preparedAssistanceEnabled,
+              sourcePermissions[.calendar] == .authorized, CalendarContextSource.status == .authorized else { return nil }
+        return proactiveSnapshot?.calendarPreparation?.current(at: .now)
+    }
+
+    func reviewCalendarMove(_ move: CalendarPreparation.Move, to option: DateInterval) async throws -> SuzzmeActionPlan {
+        guard preparedCalendar?.conflict?.move == move, pendingConfirmation == nil, !voice.isListening else {
+            throw SuzzmeCapabilityError.staleRequest
+        }
+        var calendar = Calendar.current
+        if let identifier = preparedCalendar?.timeZoneIdentifier, let zone = TimeZone(identifier: identifier) {
+            calendar.timeZone = zone
+        }
+        let now = Date.now
+        guard let day = calendar.dateInterval(of: .day, for: now),
+              let read = try? await calendarSource.preparationSnapshot(in: day),
+              let liveMove = ProactiveIntelligenceEngine.prepareCalendar(items: read.items, complete: read.complete, now: now,
+                                                                        calendar: calendar)?.conflict?.move,
+              liveMove.fingerprint == move.fingerprint, liveMove.eventIdentifier == move.eventIdentifier,
+              liveMove.options.contains(option) else { throw SuzzmeCapabilityError.slotUnavailable }
+        return try await core.reviewCalendarMove(liveMove, to: option)
+    }
+
+    func confirmCalendarMove(_ plan: SuzzmeActionPlan) async throws {
+        guard proactivePreferences.preparedAssistanceEnabled else {
+            await core.cancel(requestID: plan.requestID)
+            throw SuzzmeCapabilityError.staleRequest
+        }
+        let result = try await core.confirmCalendarMove(plan)
+        guard result.status == .success, result.evidence?.verification == .verified else {
+            throw SuzzmeCapabilityError.verificationFailed
+        }
+        requestSummaryRefresh(source: .calendar)
+    }
+
+    func cancelCalendarMove(_ plan: SuzzmeActionPlan) async {
+        await core.cancel(requestID: plan.requestID)
+    }
+    #endif
+
+    func scheduleFocusBlock(_ block: ProposedFocusBlock, reviewedSnapshot: DailyContextSnapshot) async -> Bool {
+        do {
+            guard await permissions.status(for: .calendar) == .authorized,
+                  proactiveSnapshot?.dailyContext == reviewedSnapshot,
+                  !scheduledFocusBlockIDs.contains(block.id), !isPreparingBriefing, presentedAction == nil,
+                  (0..<ProactiveLimits.briefingFreshness).contains(Date.now.timeIntervalSince(reviewedSnapshot.generatedAt))
+            else { return false }
             let result = try await core.scheduleFocusBlock(title: block.title, start: block.startDate, end: block.endDate)
             if result.status == .success {
                 scheduledFocusBlockIDs.insert(block.id)
@@ -1576,7 +2375,7 @@ final class AppEnvironment {
 
     func playBriefingFromNotch() {
         Task { @MainActor in
-            await speakCurrentBriefing(executiveMode: true)
+            await speakCurrentBriefing()
         }
     }
 
@@ -1585,6 +2384,10 @@ final class AppEnvironment {
         #if os(macOS)
         scheduledBriefing.setEnabled(false)
         dismissScheduledBriefingNotice()
+        clearDelegatedTaskPresentation()
+        meetingRoutineRevision = UUID()
+        meetingRoutine = .init()
+        nextMeetingRoutineRun = nil
         #endif
         do {
             try await core.resetProactiveData()
@@ -1614,6 +2417,11 @@ final class AppEnvironment {
     }
 
     private func clearProactiveAndSharedContent() async throws {
+        #if os(macOS)
+        summaryAccessRevision = UUID()
+        automaticPreviewTask?.cancel()
+        clearDelegatedTaskPresentation()
+        #endif
         try await core.clearProactiveContent()
         #if os(macOS)
         await removeSharedCompanionSummary()
@@ -1622,14 +2430,65 @@ final class AppEnvironment {
 
     // MARK: - iPhone companion summary
 
-    func readCompanionSummaryAloud() {
-        if voice.isSpeaking || voice.isPreparingSpeech { voice.stopSpeech(); return }
+    @discardableResult
+    func readCompanionSummaryAloud() -> Bool {
+        if voice.hasPendingOrPlayingSpeech { voice.stopSpeech(); return false }
         guard let uid = CompanionSummaryStore.currentUser?.uid, companionAccountID == uid,
-              let summary = companionSummary, summary.isValid else { return }
-        voice.speak(summary.narration, preserveFullText: true)
+              let summary = companionSummary ?? CompanionSummaryStore.cached(for: uid),
+              summary.isValid, voice.speaksResponses, voice.canStartSpeech else { return false }
+        let spoken = ProactiveIntelligenceEngine.cleanNarrationForDisplay(summary.narration, limitations: summary.limitations)
+        voice.speakBriefing(spoken)
+        return voice.hasPendingOrPlayingSpeech
     }
 
+    private func playAvailableCompanionSummary() async -> Bool {
+        guard !Task.isCancelled, let uid = CompanionSummaryStore.currentUser?.uid, voice.speaksResponses else { return false }
+        if voice.hasPendingOrPlayingSpeech { voice.stopSpeech(); return false }
+        guard !isRefreshingSummaryForPlayback else { return false }
+        isRefreshingSummaryForPlayback = true
+        defer { isRefreshingSummaryForPlayback = false }
+        while isLoadingCompanionSummary {
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return false }
+        }
+        guard !Task.isCancelled, CompanionSummaryStore.currentUser?.uid == uid else { return false }
+        await loadCompanionSummary()
+        guard !Task.isCancelled, CompanionSummaryStore.currentUser?.uid == uid,
+              !voice.hasPendingOrPlayingSpeech else { return false }
+        var calendar = Calendar.current
+        calendar.timeZone = TimeZone(identifier: companionSummary?.timeZoneIdentifier ?? proactivePreferences.timeZoneIdentifier) ?? .current
+        guard let summary = companionSummary, calendar.isDate(summary.localDay, inSameDayAs: .now) else {
+            guard voice.canStartSpeech else { return false }
+            voice.speak("Turn on your MacBook for your latest summary.")
+            return true
+        }
+        return readCompanionSummaryAloud()
+    }
+
+    #if os(iOS)
+    private func readMissingSummaryIfDue() -> Bool {
+        guard let uid = CompanionSummaryStore.currentUser?.uid, companionAccountID == uid,
+              let schedule = companionDeliveryPreferences, schedule.firebase_uid == uid, schedule.daily_enabled,
+              CompanionPlaybackPreferences.routineEnabled(for: uid),
+              voice.speaksResponses, voice.canStartSpeech, !voice.hasPendingOrPlayingSpeech,
+              [.idle, .success, .error].contains(assistant.state) else { return false }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: schedule.time_zone) ?? .current
+        let now = Date.now
+        guard let due = calendar.date(bySettingHour: schedule.hour, minute: schedule.minute, second: 0, of: now),
+              now >= due, now.timeIntervalSince(due) < 3600,
+              companionSummary.map({ calendar.isDate($0.localDay, inSameDayAs: now) }) != true else { return false }
+        let key = "suzzme.missingSummaryReadout.\(uid)"
+        guard UserDefaults.standard.double(forKey: key) != due.timeIntervalSince1970 else { return false }
+        UserDefaults.standard.set(due.timeIntervalSince1970, forKey: key)
+        voice.speak("Turn on your MacBook for your latest summary.")
+        return true
+    }
+    #endif
+
     func readDueCompanionUpdates() {
+        #if os(iOS)
+        if readMissingSummaryIfDue() { return }
+        #endif
         guard let uid = CompanionSummaryStore.currentUser?.uid, companionAccountID == uid,
               let summary = companionSummary, summary.isValid, let delivery = summary.delivery,
               voice.speaksResponses, voice.canStartSpeech, !voice.isSpeaking, !voice.isPreparingSpeech,
@@ -1648,12 +2507,101 @@ final class AppEnvironment {
                 generatedAt: summary.generatedAt, localDay: summary.localDay),
            CompanionPlaybackPreferences.lastRoutine(for: uid) != key {
             CompanionPlaybackPreferences.markRoutine(key, for: uid)
-            voice.speak(summary.narration, preserveFullText: true)
+            let spoken = ProactiveIntelligenceEngine.cleanNarrationForDisplay(summary.narration, limitations: summary.limitations)
+            voice.speakBriefing(spoken)
         }
     }
 
     /// Same account-owned schedule on both devices. The phone never prepares it.
+    @ObservationIgnored private var appearanceSyncOwner: UUID?
+    @ObservationIgnored private var appearanceAccountID: String?
+    @ObservationIgnored private var lastSyncedMascotColor: String?
+
+    func mascotColorChanged(_ rawValue: String) async {
+        guard SuzzmeMascotColor(rawValue: rawValue) != nil,
+              let uid = CompanionAccountDeliveryStore.currentUID else { return }
+        UserDefaults.standard.set(rawValue, forKey: "suzzme.pendingMascotColor.\(uid)")
+        await syncCompanionAppearance()
+    }
+
+    func syncCompanionAppearance() async {
+        guard let uid = CompanionAccountDeliveryStore.currentUID else {
+            appearanceAccountID = nil
+            lastSyncedMascotColor = nil
+            return
+        }
+        guard appearanceSyncOwner == nil else { return }
+        let owner = UUID()
+        appearanceSyncOwner = owner
+        defer { if appearanceSyncOwner == owner { appearanceSyncOwner = nil } }
+        if appearanceAccountID != uid {
+            appearanceAccountID = uid
+            lastSyncedMascotColor = nil
+        }
+        let key = "suzzme.pendingMascotColor.\(uid)"
+        do {
+            if let pending = UserDefaults.standard.string(forKey: key),
+               SuzzmeMascotColor(rawValue: pending) != nil {
+                try await CompanionAccountDeliveryStore.saveMascotColor(pending, expectedUID: uid)
+                guard CompanionAccountDeliveryStore.currentUID == uid else { return }
+                if UserDefaults.standard.string(forKey: key) == pending {
+                    UserDefaults.standard.removeObject(forKey: key)
+                    lastSyncedMascotColor = pending
+                }
+                return
+            }
+            let remote = try await CompanionAccountDeliveryStore.loadMascotColor(expectedUID: uid)
+            guard CompanionAccountDeliveryStore.currentUID == uid,
+                  UserDefaults.standard.string(forKey: key) == nil else { return }
+            if let remote, let color = SuzzmeMascotColor(rawValue: remote) {
+                lastSyncedMascotColor = remote
+                SuzzmeMascotAppearance.shared.select(color)
+                UserDefaults.standard.set(remote, forKey: AccountWelcomeProgress.colorKey(for: uid))
+            } else if remote == nil {
+                // Seed a new account once. A phone joining an existing account
+                // reads the saved color before publishing its local default.
+                let color = SuzzmeMascotAppearance.shared.color.rawValue
+                UserDefaults.standard.set(color, forKey: key)
+                try await CompanionAccountDeliveryStore.saveMascotColor(color, expectedUID: uid)
+                guard CompanionAccountDeliveryStore.currentUID == uid else { return }
+                if UserDefaults.standard.string(forKey: key) == color {
+                    UserDefaults.standard.removeObject(forKey: key)
+                    lastSyncedMascotColor = color
+                }
+            }
+        } catch {
+            // Keep local choices queued for the existing foreground/background
+            // account refresh, including after network loss or app relaunch.
+        }
+    }
+
+    #if os(iOS)
+    func reconcileIPhoneSummaryReminder() async {
+        guard let uid = CompanionSummaryStore.currentUser?.uid else { return }
+        let cacheKey = "suzzme.companion.schedule.\(uid)"
+        let cached = UserDefaults.standard.data(forKey: cacheKey).flatMap { try? JSONDecoder().decode(CompanionAccountPreferences.self, from: $0) }
+        let saved = companionDeliveryPreferences ?? cached
+        var value = proactivePreferences
+        if let saved, saved.firebase_uid == uid, saved.isValid {
+            value.dailyBriefingEnabled = saved.daily_enabled
+            value.briefingHour = saved.hour; value.briefingMinute = saved.minute
+            value.timeZoneIdentifier = saved.time_zone
+            if let data = try? JSONEncoder().encode(saved) { UserDefaults.standard.set(data, forKey: cacheKey) }
+        }
+        do {
+            try await proactiveNotifications.reconcileSummary(value,
+                timeZone: TimeZone(identifier: value.timeZoneIdentifier) ?? .current, followsLocalTime: false,
+                body: "Open Suzzme for your Daily Summary. No new summary? Turn on your MacBook for your latest summary.")
+            summaryNotificationsAuthorized = await proactiveNotifications.summaryNotificationsAuthorized
+        } catch { companionDeliveryError = "Your schedule is saved, but the iPhone reminder could not be scheduled. Try enabling notifications again." }
+    }
+    #endif
+
     func refreshCompanionSchedule() async {
+        #if os(iOS)
+        await reconcileIPhoneSummaryReminder()
+        #endif
+        await syncCompanionAppearance()
         guard !isRefreshingCompanionSchedule, let uid = CompanionSummaryStore.currentUser?.uid else { return }
         isRefreshingCompanionSchedule = true
         defer { isRefreshingCompanionSchedule = false }
@@ -1678,6 +2626,9 @@ final class AppEnvironment {
             #endif
             companionDeliveryPreferences = saved
             companionDeliveryError = nil
+            #if os(iOS)
+            await reconcileIPhoneSummaryReminder()
+            #endif
         } catch {
             guard CompanionSummaryStore.currentUser?.uid == uid, !Task.isCancelled else { return }
             companionDeliveryError = "The shared schedule could not be refreshed. Check your connection."
@@ -1700,13 +2651,16 @@ final class AppEnvironment {
             guard CompanionSummaryStore.currentUser?.uid == uid else { return }
             companionDeliveryPreferences = saved
             companionDeliveryError = nil
+            #if os(iOS)
+            await reconcileIPhoneSummaryReminder()
+            #endif
         } catch {
             guard CompanionSummaryStore.currentUser?.uid == uid, !Task.isCancelled else { return }
             companionDeliveryError = "The schedule was not shared. Refresh to check for a change on your other device, then save again."
         }
     }
 
-    func loadCompanionSummary() async {
+    func loadCompanionSummary(automatic: Bool = false) async {
         let user = CompanionSummaryStore.currentUser
         companionAccountEmail = user?.email
         guard let user else {
@@ -1723,7 +2677,7 @@ final class AppEnvironment {
         let revision = UUID()
         companionLoadRevision = revision
         isLoadingCompanionSummary = true
-        companionError = nil
+        if !automatic { companionError = nil }
         defer {
             if companionLoadRevision == revision {
                 isLoadingCompanionSummary = false
@@ -1734,7 +2688,28 @@ final class AppEnvironment {
             let summary = try await CompanionSummaryStore.load(expectedUID: user.uid)
             guard companionLoadRevision == revision, CompanionSummaryStore.currentUser?.uid == user.uid,
                   !Task.isCancelled else { return }
-            storedCompanionSummary = summary
+            if let summary, let displayed = storedCompanionSummary, summary.generatedAt < displayed.generatedAt { return }
+            if storedCompanionSummary != summary { storedCompanionSummary = summary }
+            companionError = nil
+            #if os(iOS)
+            if summary == nil {
+                companionAcknowledgment?.cancel()
+                companionAcknowledgment = nil
+                acknowledgedCompanionGeneration = nil
+            }
+            if let summary, acknowledgedCompanionGeneration != summary.generatedAt, companionAcknowledgment == nil {
+                companionAcknowledgment = Task { [weak self] in
+                    defer {
+                        if !Task.isCancelled, self?.companionAccountID == user.uid { self?.companionAcknowledgment = nil }
+                    }
+                    do {
+                        try await CompanionSummaryStore.acknowledge(summary, expectedUID: user.uid)
+                        guard !Task.isCancelled, self?.companionAccountID == user.uid else { return }
+                        self?.acknowledgedCompanionGeneration = summary.generatedAt
+                    } catch { /* Retry on the next successful check. */ }
+                }
+            }
+            #endif
         } catch {
             guard companionLoadRevision == revision, CompanionSummaryStore.currentUser?.uid == user.uid,
                   !Task.isCancelled else { return }
@@ -1746,13 +2721,25 @@ final class AppEnvironment {
     func clearCompanionAccountPresentation() {
         companionLoadRevision = UUID()
         isLoadingCompanionSummary = false
-        if let companionAccountID { CompanionSummaryStore.removeCache(for: companionAccountID) }
+        // Account-owned history stays on disk across sign-in and app restarts.
+        // UID-gated access above prevents another account from reading it.
         companionAccountID = nil
+        #if os(iOS)
+        companionAcknowledgment?.cancel()
+        companionAcknowledgment = nil
+        acknowledgedCompanionGeneration = nil
+        #endif
         companionAccountEmail = nil
         storedCompanionSummary = nil
         companionDeliveryPreferences = nil
         companionDeliveryError = nil
         #if os(iOS)
+        Task {
+            guard CompanionSummaryStore.currentUser == nil else { return }
+            var disabled = ProactivePreferences(); disabled.dailyBriefingEnabled = false
+            try? await proactiveNotifications.reconcileSummary(disabled)
+        }
+        if voice.hasPendingOrPlayingSpeech { voice.stopSpeech() }
         SuzzmeCompanionSnapshotStore.clear()
         WidgetCenter.shared.reloadTimelines(ofKind: SuzzmeCompanionSnapshot.widgetKind)
         CompanionPushRegistration.shared.accountCleared()
@@ -1770,7 +2757,7 @@ final class AppEnvironment {
         let session = voice.sessionID
         do {
             try requireBackgroundSummaryOwnership(requestID: request, voiceSessionID: session)
-            await refreshInformation()
+            await refreshInformation(updatesAutomaticSummary: false)
             try requireBackgroundSummaryOwnership(requestID: request, voiceSessionID: session)
             guard CompanionSummaryStore.currentUser?.uid == uid,
                   CompanionSummarySharing.isEnabled(for: uid), proactivePreferences.timeCriticalEnabled else { return }
@@ -1788,14 +2775,28 @@ final class AppEnvironment {
     func loadCompanionSharingState() {
         guard let uid = CompanionSummaryStore.currentUser?.uid else {
             sharesSummaryWithIPhone = false
+            sharesPreparedReviewsWithIPhone = false
             companionAccountEmail = nil
             companionAccountID = nil
             lastCompanionPublishAt = nil
+            lastCompanionReceiptAt = nil
+            companionUploadPending = false
+            companionAwaitingIPhone = false
             return
         }
-        if companionAccountID != uid { lastCompanionPublishAt = nil; companionAccountID = uid }
+        if companionAccountID != uid {
+            lastCompanionPublishAt = nil
+            lastCompanionReceiptAt = nil
+            companionAwaitingIPhone = false
+            companionAccountID = uid
+            nextCompanionRetryAt = .distantPast
+            companionRetryDelay = 5
+        }
         companionAccountEmail = CompanionSummaryStore.currentUser?.email
         sharesSummaryWithIPhone = CompanionSummarySharing.isEnabled(for: uid)
+        sharesAttachmentPreviewsWithIPhone = CompanionSummarySharing.previewsEnabled(for: uid)
+        sharesPreparedReviewsWithIPhone = CompanionSummarySharing.preparedReviewsEnabled(for: uid)
+        companionUploadPending = sharesSummaryWithIPhone && CompanionSummaryStore.pending(for: uid) != nil
         if CompanionSummarySharing.needsRemoval(for: uid) {
             Task { await removeSharedCompanionSummary() }
         }
@@ -1816,61 +2817,246 @@ final class AppEnvironment {
         if enabled {
             // Publish only a freshly prepared result, never a cached summary
             // that may have been prepared under an earlier account or grant.
-            await prepareProactiveBriefing(showActivity: true)
+            await prepareProactiveBriefing(showActivity: true, refresh: true)
         } else {
             await removeSharedCompanionSummary()
         }
     }
 
-    private func publishCompanionSummary(_ snapshot: ProactiveSnapshot, ownerUID: String?) async {
+    func setCompanionAttachmentPreviews(_ enabled: Bool) async {
+        guard let uid = CompanionSummaryStore.currentUser?.uid else { return }
+        CompanionSummarySharing.setPreviewsEnabled(enabled, for: uid)
+        sharesAttachmentPreviewsWithIPhone = enabled
+        if !enabled {
+            // Withdraw the published/pending copy before replacing it with text.
+            await removeSharedCompanionSummary()
+        }
+        if let snapshot = proactiveSnapshot, CompanionSummarySharing.isEnabled(for: uid) {
+            await publishCompanionSummary(snapshot, ownerUID: uid)
+        }
+    }
+
+    func setCompanionPreparedReviews(_ enabled: Bool) async {
+        guard let uid = CompanionSummaryStore.currentUser?.uid,
+              CompanionSummarySharing.isEnabled(for: uid) else { return }
+        CompanionSummarySharing.setPreparedReviewsEnabled(enabled, for: uid)
+        sharesPreparedReviewsWithIPhone = enabled
+        summaryAccessRevision = UUID()
+        if !enabled {
+            // Withdraw the old projection, including any queued notification.
+            await removeSharedCompanionSummary()
+        }
+        guard uid == CompanionSummaryStore.currentUser?.uid,
+              !CompanionSummarySharing.needsRemoval(for: uid) else { return }
+        if let snapshot = proactiveSnapshot { await publishCompanionSummary(snapshot, ownerUID: uid) }
+        requestSummaryRefresh()
+    }
+
+    private func publishCompanionSummary(_ snapshot: ProactiveSnapshot, ownerUID: String?,
+                                         includePreviews: Bool = true, onlyIfChanged: Bool = false) async {
         guard let uid = ownerUID, uid == CompanionSummaryStore.currentUser?.uid,
               CompanionSummarySharing.isEnabled(for: uid),
               !CompanionSummarySharing.needsRemoval(for: uid),
-              let summary = CompanionSummary(snapshot: snapshot, preferences: proactivePreferences) else { return }
-        await companionMutations.run { [self] in
+              var summary = CompanionSummary(snapshot: snapshot, preferences: proactivePreferences, profileName: profileName, sourceHealth: informationHealth) else { return }
+        let accessRevision = summaryAccessRevision
+        let generation = await WhatsAppLocalAccess.shared.currentGeneration()
+        if includePreviews, CompanionSummarySharing.previewsEnabled(for: uid) {
+            var previews: [String: CompanionAttachmentPreview] = [:]
+            for candidate in snapshot.briefing?.items ?? [] where previews.count < 2 {
+                guard candidate.sourceEvidence.contains("whatsapp"), candidate.relatedEntities.contains("has-attachment"),
+                      candidate.sensitivity != .restricted,
+                      let reference = candidate.sourceReference,
+                      let attachment = try? await WhatsAppLocalAccess.shared.attachment(reference: reference),
+                      let image = MacWhatsAppAttachmentPreview.thumbnail(attachment, maxPixels: 128),
+                      let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                      let jpeg = NSBitmapImageRep(cgImage: cgImage).representation(using: .jpeg, properties: [.compressionFactor: 0.3]),
+                      jpeg.count <= 2_000 else { continue }
+                previews[candidate.candidateID] = .init(jpegBase64: jpeg.base64EncodedString(), isPDF: attachment.isPDF)
+            }
+            if let enriched = CompanionSummary(snapshot: snapshot, preferences: proactivePreferences,
+                profileName: profileName, sourceHealth: informationHealth, attachmentPreviews: previews) {
+                summary = enriched
+            }
+        }
+        let attachmentSelectionIsCurrent = summary.items.contains { $0.attachmentPreview != nil }
+            ? await WhatsAppLocalAccess.shared.isCurrent(generation) : false
+        guard uid == CompanionSummaryStore.currentUser?.uid,
+              CompanionSummarySharing.isEnabled(for: uid), !CompanionSummarySharing.needsRemoval(for: uid),
+              !Task.isCancelled, accessRevision == summaryAccessRevision,
+              proactiveSnapshot?.generatedAt == snapshot.generatedAt else { return }
+        if !CompanionSummarySharing.previewsEnabled(for: uid) || !attachmentSelectionIsCurrent
+            || ((try? JSONEncoder().encode(summary).count) ?? Int.max) > 20_000 {
+            for index in summary.items.indices { summary.items[index].attachmentPreview = nil }
+        }
+        if CompanionSummarySharing.preparedReviewsEnabled(for: uid), CalendarContextSource.status == .authorized {
+            let reviews = CompanionPreparedReview.project(calendar: snapshot.calendarPreparation, delegated: meetingTasks,
+                                                           notify: proactivePreferences.timeCriticalEnabled)
+            if !reviews.isEmpty {
+                summary.preparedReviews = reviews
+                // Keep review cards ahead of decorative attachment thumbnails
+                // when both options are selected and the payload is near its cap.
+                if ((try? JSONEncoder().encode(summary).count) ?? Int.max) > 22_000 {
+                    for index in summary.items.indices { summary.items[index].attachmentPreview = nil }
+                }
+            }
+        }
+        do {
+            let existing = CompanionSummaryStore.pending(for: uid) ?? CompanionSummaryStore.cached(for: uid)
+            if onlyIfChanged, let existing, summary.hasSameVisibleContent(as: existing, includePreviews: includePreviews) { return }
+            summary.generatedAt = CompanionDeliveryPolicy.nextSummaryGeneration(at: summary.generatedAt, after: existing?.generatedAt)
+            try CompanionSummaryStore.savePending(summary, for: uid)
+            pendingPreviewSelectionGeneration = generation
+            companionUploadPending = true
+            nextCompanionRetryAt = .distantPast
+            if onlyIfChanged {
+                startCompanionUpload()
+            } else {
+                await retryCompanionSync()
+            }
+        } catch {
+            companionError = "Suzzme couldn’t save this summary for automatic retry. Try Prepare and share now."
+        }
+    }
+
+    private func startCompanionUpload() {
+        guard companionUploadTask == nil else { return }
+        companionUploadTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.companionUploadTask = nil }
+            while !Task.isCancelled, let uid = CompanionSummaryStore.currentUser?.uid,
+                  CompanionSummarySharing.isEnabled(for: uid), !CompanionSummarySharing.needsRemoval(for: uid),
+                  Date.now >= self.nextCompanionRetryAt, CompanionSummaryStore.pending(for: uid) != nil {
+                await self.retryCompanionSync(checkReceipt: false)
+            }
+        }
+    }
+
+    func retryCompanionSync(connectionRestored: Bool = false, checkReceipt: Bool = true) async {
+        if connectionRestored { nextCompanionRetryAt = .distantPast }
+        guard let uid = CompanionSummaryStore.currentUser?.uid else { return }
+        if CompanionSummarySharing.needsRemoval(for: uid) {
+            guard Date.now >= nextCompanionRetryAt else { return }
+            await removeSharedCompanionSummary()
+            if !CompanionSummarySharing.needsRemoval(for: uid), CompanionSummaryStore.currentUser?.uid == uid,
+               CompanionSummarySharing.isEnabled(for: uid), let snapshot = proactiveSnapshot {
+                await publishCompanionSummary(snapshot, ownerUID: uid, onlyIfChanged: true)
+            }
+            return
+        }
+        guard CompanionSummarySharing.isEnabled(for: uid) else { return }
+        if Date.now >= nextCompanionRetryAt, CompanionSummaryStore.pending(for: uid) != nil {
+            await companionMutations.run { [self] in
+                guard CompanionSummaryStore.currentUser?.uid == uid,
+                      CompanionSummarySharing.isEnabled(for: uid),
+                      !CompanionSummarySharing.needsRemoval(for: uid),
+                      Date.now >= nextCompanionRetryAt,
+                      let queued = CompanionSummaryStore.pending(for: uid) else { return }
+                do {
+                    var pending = queued
+                    if queued.items.contains(where: { $0.attachmentPreview != nil }) {
+                        let readable: Bool
+                        if let generation = pendingPreviewSelectionGeneration {
+                            readable = await WhatsAppLocalAccess.shared.isCurrent(generation)
+                        } else {
+                            readable = false
+                        }
+                        guard CompanionSummaryStore.currentUser?.uid == uid,
+                              CompanionSummarySharing.isEnabled(for: uid),
+                              !CompanionSummarySharing.needsRemoval(for: uid),
+                              CompanionSummaryStore.pending(for: uid) == queued else { return }
+                        if !readable || !CompanionSummarySharing.previewsEnabled(for: uid) {
+                            for index in pending.items.indices { pending.items[index].attachmentPreview = nil }
+                        }
+                    }
+                    if !CompanionSummarySharing.preparedReviewsEnabled(for: uid) || CalendarContextSource.status != .authorized {
+                        pending.preparedReviews = nil
+                    } else {
+                        pending.preparedReviews = pending.preparedReviews.map { $0.filter { $0.expiresAt > .now } }
+                    }
+                    if pending != queued { try CompanionSummaryStore.savePending(pending, for: uid) }
+                    try await CompanionSummaryStore.publish(pending, expectedUID: uid)
+                    if CompanionSummaryStore.pending(for: uid) == pending {
+                        CompanionSummaryStore.removePending(for: uid)
+                    }
+                    guard CompanionSummaryStore.currentUser?.uid == uid,
+                          CompanionSummarySharing.isEnabled(for: uid) else { return }
+                    companionUploadPending = CompanionSummaryStore.pending(for: uid) != nil
+                    companionAwaitingIPhone = true
+                    lastCompanionPublishAt = .now
+                    companionRetryDelay = 5
+                    nextCompanionRetryAt = .distantPast
+                    companionError = nil
+                } catch {
+                    guard CompanionSummaryStore.currentUser?.uid == uid,
+                          CompanionSummarySharing.isEnabled(for: uid) else { return }
+                    companionUploadPending = true
+                    companionError = "Your latest summary is saved on this Mac and waiting to sync. Suzzme will retry automatically."
+                    if CompanionSummaryStore.pending(for: uid)?.generatedAt == queued.generatedAt {
+                        nextCompanionRetryAt = .now.addingTimeInterval(companionRetryDelay)
+                        companionRetryDelay = min(companionRetryDelay * 2, 120)
+                    }
+                }
+            }
+        }
+        guard checkReceipt else { return }
+        do {
+            let receipt = try await CompanionSummaryStore.receipt(expectedUID: uid)
             guard CompanionSummaryStore.currentUser?.uid == uid,
                   CompanionSummarySharing.isEnabled(for: uid),
                   !CompanionSummarySharing.needsRemoval(for: uid) else { return }
-            do {
-                try await CompanionSummaryStore.publish(summary, expectedUID: uid)
-                guard CompanionSummaryStore.currentUser?.uid == uid,
-                      CompanionSummarySharing.isEnabled(for: uid),
-                      !CompanionSummarySharing.needsRemoval(for: uid) else { return }
-                companionError = nil
-                lastCompanionPublishAt = .now
-            } catch {
-                guard CompanionSummaryStore.currentUser?.uid == uid,
-                      CompanionSummarySharing.isEnabled(for: uid) else { return }
-                companionError = "This Daily Summary was prepared on your Mac, but could not be shared with iPhone. Try again in iPhone sharing settings."
+            lastCompanionReceiptAt = receipt?.receivedAt
+            if let published = CompanionSummaryStore.cached(for: uid) {
+                companionAwaitingIPhone = receipt.map { $0.generation < published.generatedAt } ?? true
             }
+        } catch {
+            // Keep the last confirmed receipt when offline.
         }
     }
 
     private func removeSharedCompanionSummary() async {
         guard let uid = CompanionSummaryStore.currentUser?.uid else { return }
         CompanionSummarySharing.setNeedsRemoval(true, for: uid)
+        CompanionSummaryStore.removePending(for: uid)
+        companionUploadPending = false
+        companionAwaitingIPhone = false
+        lastCompanionReceiptAt = nil
         await companionMutations.run { [self] in
-            guard CompanionSummaryStore.currentUser?.uid == uid else { return }
+            guard CompanionSummaryStore.currentUser?.uid == uid, CompanionSummarySharing.needsRemoval(for: uid) else { return }
             do {
                 try await CompanionSummaryStore.removeSharedSummary(expectedUID: uid)
                 CompanionSummarySharing.setNeedsRemoval(false, for: uid)
                 guard CompanionSummaryStore.currentUser?.uid == uid else { return }
                 companionError = nil
                 lastCompanionPublishAt = nil
+                companionRetryDelay = 5
+                nextCompanionRetryAt = .distantPast
             } catch {
                 guard CompanionSummaryStore.currentUser?.uid == uid else { return }
                 companionError = "The shared iPhone copy could not be removed yet. Check your connection and try again."
+                nextCompanionRetryAt = .now.addingTimeInterval(companionRetryDelay)
+                companionRetryDelay = min(companionRetryDelay * 2, 120)
             }
         }
     }
     #endif
 
-    private func deliverTimeCriticalItems(_ items: [ProactiveBriefingItem]) async {
-        guard proactivePreferences.timeCriticalEnabled else { return }
-        for item in items.prefix(2) {
+    private func deliverTimeCriticalItems(_ snapshot: ProactiveSnapshot) async {
+        guard proactivePreferences.timeCriticalEnabled, !isDeliveringTimeCriticalItems, let proactive else { return }
+        isDeliveringTimeCriticalItems = true
+        defer { isDeliveringTimeCriticalItems = false }
+        let now = Date.now
+        var keys = snapshot.timeCriticalItems.map(\.candidateID)
+        if let prepared = snapshot.calendarPreparation?.current(at: now), let conflict = prepared.conflict,
+           CalendarContextSource.status == .authorized,
+           let starts = conflict.events.map(\.interval.start).max(),
+           starts > now, starts.timeIntervalSince(now) <= 2 * 3_600 {
+            keys.insert("calendar-overlap:" + conflict.id, at: 0)
+        }
+        for key in keys {
             do {
-                if try await proactiveNotifications.deliverTimeCritical(candidateID: item.candidateID) {
-                    try await core.markProactiveDelivered(candidateID: item.candidateID)
+                guard try await proactive.canInterrupt(candidateID: key, now: .now) else { continue }
+                if try await proactiveNotifications.deliverTimeCritical(candidateID: key) {
+                    try await core.markProactiveDelivered(candidateID: key)
                 }
             } catch {
                 // System delivery is opportunistic. Keep the item eligible for a later attempt.

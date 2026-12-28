@@ -48,14 +48,32 @@ import UserNotifications
                 status = "Allow notifications for Suzzme in iPhone Settings."
                 await disableRegistration(); return
             }
+            await CompanionApplicationDelegate.runtime?.environment.reconcileIPhoneSummaryReminder()
             guard Self.isPushEnabled else {
-                status = "Notifications allowed. Remote delivery requires a push-enabled Apple-signed build."
+                status = "Daily reminders are allowed. New-summary push alerts are unavailable in this build."
                 return
             }
             UIApplication.shared.registerForRemoteNotifications()
             observeTokens()
             await synchronize()
         } catch { status = "Notifications could not be enabled. Try again." }
+    }
+
+    func testDailyReminder() async {
+        await enable()
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Suzzme · Test reminder"
+        content.body = "Your Daily Summary reminder can appear on the Lock Screen. Open Suzzme to listen."
+        content.sound = .default
+        content.userInfo = ["suzzme.destination": "daily-summary"]
+        do {
+            try await center.add(.init(identifier: "suzzme.summary-reminder-test", content: content,
+                trigger: UNTimeIntervalNotificationTrigger(timeInterval: 5, repeats: false)))
+            status = "Test scheduled. Lock your iPhone now; the alert is due in five seconds."
+        } catch { status = "The test reminder could not be scheduled. Check notification settings." }
     }
 
     func receivedDeviceToken(_ token: Data) {
@@ -157,12 +175,16 @@ import UserNotifications
     }
     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
                      fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
-        guard userInfo["suzzme.destination"] as? String == "daily-summary", let runtime = Self.runtime else {
+        guard let target = userInfo["suzzme.destination"] as? String,
+              let destination = SummaryNotificationNavigation.Destination(rawValue: target),
+              destination == .dailySummary || destination == .preparedReview, let runtime = Self.runtime else {
             completionHandler(.noData); return
         }
         Task { @MainActor in
             await runtime.environment.loadCompanionSummary()
-            runtime.updateLiveActivity(reduceMotion: UIAccessibility.isReduceMotionEnabled)
+            if destination == .dailySummary {
+                runtime.updateLiveActivity(reduceMotion: UIAccessibility.isReduceMotionEnabled)
+            }
             completionHandler(runtime.environment.companionError == nil ? .newData : .failed)
         }
     }

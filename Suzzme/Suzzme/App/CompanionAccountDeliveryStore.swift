@@ -29,6 +29,8 @@ struct CompanionDeviceRegistration: Encodable, Sendable, Equatable {
 }
 
 @MainActor enum CompanionAccountDeliveryStore {
+    static var currentUID: String? { CompanionSummaryStore.currentUser?.uid }
+
     static func loadPreferences(expectedUID: String) async throws -> CompanionAccountPreferences? {
         let data = try await request(path: "companion_preferences", method: "GET", uid: expectedUID,
             query: [.init(name: "firebase_uid", value: "eq.\(expectedUID)"), .init(name: "limit", value: "1")])
@@ -50,6 +52,32 @@ struct CompanionDeviceRegistration: Encodable, Sendable, Equatable {
         let saved = try JSONDecoder().decode(CompanionAccountPreferences.self, from: data)
         guard saved.firebase_uid == value.firebase_uid, saved.isValid else { throw CompanionSummaryStoreError.invalidResponse }
         return saved
+    }
+
+    static func loadCloudAgenda(expectedUID: String) async throws -> [String] {
+        struct Row: Decodable { let entries: [String] }
+        let data = try await request(path: "companion_cloud_agenda", method: "GET", uid: expectedUID,
+            query: [.init(name: "select", value: "entries"), .init(name: "firebase_uid", value: "eq.\(expectedUID)")])
+        return try JSONDecoder().decode([Row].self, from: data).first?.entries ?? []
+    }
+
+    static func saveCloudAgenda(_ entries: [String], expectedUID: String) async throws {
+        let body = try JSONEncoder().encode(["agenda_entries": entries])
+        _ = try await request(path: "rpc/save_companion_cloud_agenda", method: "POST", uid: expectedUID, body: body)
+    }
+
+    static func loadMascotColor(expectedUID: String) async throws -> String? {
+        struct Row: Decodable { let mascot_color: String }
+        let data = try await request(path: "companion_appearance", method: "GET", uid: expectedUID,
+            query: [.init(name: "select", value: "mascot_color"), .init(name: "firebase_uid", value: "eq.\(expectedUID)")])
+        let rows = try JSONDecoder().decode([Row].self, from: data)
+        guard rows.count <= 1 else { throw CompanionSummaryStoreError.invalidResponse }
+        return rows.first?.mascot_color
+    }
+
+    static func saveMascotColor(_ color: String, expectedUID: String) async throws {
+        _ = try await request(path: "rpc/save_companion_appearance", method: "POST", uid: expectedUID,
+            body: JSONEncoder().encode(["p_color": color]))
     }
 
     static func register(_ value: CompanionDeviceRegistration, uid: String) async throws {

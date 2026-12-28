@@ -229,7 +229,7 @@ struct SuzzmeListeningField: View {
             }
         }
         .frame(height: 14)
-        .animation(allowsMotion ? .easeOut(duration: SuzzmeTheme.Motion.quick) : nil, value: energy)
+        .animation(allowsMotion && energy > 0 ? .easeOut(duration: SuzzmeTheme.Motion.quick) : nil, value: energy)
         .accessibilityHidden(true)
     }
 }

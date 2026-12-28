@@ -49,23 +49,25 @@ struct IntegrationDirectoryItem: Identifiable {
                         summary: "Read authorized \(name) information with a verified account and explicit scope.",
                         integrationID: recipe.id, availability: .connectable)
         }
-        let directID = IntegrationID(rawValue: id)
         return Self(id: id, name: name, section: section, symbol: "app.fill", monogram: mark,
-                    brand: id, summary: "Connect \(name) using a Personal Access Token or Composio Connect.",
-                    integrationID: directID, availability: .connectable)
+                    brand: id, summary: "This app is listed for reference. A direct connection isn’t available in this build.",
+                    integrationID: nil, availability: .listedOnly)
     }
 
     private static let liveConnections: [Self] = [
-        .init(id: "apple-mail", name: "Apple Mail", section: .communication, symbol: "envelope.fill", monogram: "AM", brand: "apple-mail", summary: "Native read-only inbox access on this Mac. Zero server proxy.", integrationID: nil, availability: .connectable),
+        .init(id: "apple-mail", name: "Apple Mail", section: .communication, symbol: "envelope.fill", monogram: "AM", brand: "apple-mail", summary: "Read recent messages from Apple Mail on this Mac.", integrationID: nil, availability: .connectable),
         .init(id: "apple-notes", name: "Apple Notes", section: .productivity, symbol: "note.text", monogram: "AN", brand: "apple-notes", summary: "Native on-device Apple Notes reader. Summarizes recent notes and action items locally.", integrationID: nil, availability: .connectable),
-        .init(id: "apple-messages", name: "Apple Messages", section: .communication, symbol: "message.fill", monogram: "AM", brand: "apple-messages", summary: "Native on-device iMessage reader with contact resolution and conversation triage.", integrationID: nil, availability: .connectable),
+        .init(id: "apple-messages", name: "Apple Messages", section: .communication, symbol: "message.fill", monogram: "AM", brand: "apple-messages", summary: "Review recent conversations and identify contacts on this Mac.", integrationID: nil, availability: .connectable),
         .init(id: "gmail", name: "Gmail", section: .communication, symbol: "envelope.fill", monogram: "M", brand: "gmail", summary: "Direct Google OAuth integration with on-device parsing and Keychain storage.", integrationID: .gmail, availability: .connectable),
         .init(id: "github", name: "GitHub", section: .development, symbol: "chevron.left.forwardslash.chevron.right", monogram: "GH", brand: "github", summary: "Read-only access to repositories you allow.", integrationID: .github, availability: .connectable),
         .init(id: "notion", name: "Notion", section: .productivity, symbol: "doc.text", monogram: "N", brand: "notion", summary: "Read-only access to pages you allow.", integrationID: .notion, availability: .connectable),
         .init(id: "linear", name: "Linear", section: .projects, symbol: "circle.circle", monogram: "L", brand: "linear", summary: "Read-only access to issues you allow.", integrationID: .linear, availability: .connectable),
         .init(id: "linkedin", name: "LinkedIn", section: .communication, symbol: "person.crop.square", monogram: "in", brand: "linkedin", summary: "Connect with Composio to read your own basic profile only. Feed, inbox, messages, and posting are unavailable.", integrationID: .linkedin, availability: .connectable),
         .init(id: "outlook", name: "Outlook", section: .productivity, symbol: "envelope", monogram: "O", brand: "outlook", summary: "Connect with Composio for selected inbox previews. Full threads and attachments are excluded.", integrationID: .outlook, availability: .connectable),
-        .init(id: "whatsapp", name: "WhatsApp", section: .communication, symbol: "message", monogram: "W", brand: "whatsapp", summary: "Summarize selected chats synced to WhatsApp for Mac on this device. iPhone receives the prepared Daily Summary.", integrationID: nil, availability: .limited)
+        .init(id: "google-calendar", name: "Google Calendar", section: .scheduling, symbol: "calendar", monogram: "GC", brand: "google-calendar", summary: "Connect with your Google account to read upcoming events and schedule details.", integrationID: .googleCalendar, availability: .connectable),
+        .init(id: "google-drive", name: "Google Drive", section: .productivity, symbol: "externaldrive.fill", monogram: "GD", brand: "google-drive", summary: "Connect with your Google account to access authorized documents and files.", integrationID: .googleDrive, availability: .connectable),
+        .init(id: "granola", name: "Granola", section: .scheduling, symbol: "person.3.sequence.fill", monogram: "G", brand: "granola", summary: "Native on-device Granola AI meeting notes, summaries, and action items reader.", integrationID: nil, availability: .connectable),
+        .init(id: "whatsapp", name: "WhatsApp", section: .communication, symbol: "message", monogram: "W", brand: "whatsapp", summary: "Summarize selected chats from WhatsApp for Mac. Check Schedule & Sharing to see what can reach your iPhone.", integrationID: nil, availability: .limited)
     ]
 
     private static let referenceCatalog: [Self] = [
@@ -109,13 +111,11 @@ struct IntegrationDirectoryItem: Identifiable {
         listed("Google Admin", .business, "GA"),
         listed("Google Analytics", .analytics, "A"),
         listed("Google BigQuery", .analytics, "BQ"),
-        listed("Google Calendar", .scheduling, "31"),
         listed("Google Chat", .communication, "C"),
         listed("Google Classroom", .productivity, "C"),
         listed("Google Cloud Vision", .analytics, "CV"),
         listed("Google Contacts", .productivity, "C"),
         listed("Google Docs", .productivity, "D"),
-        listed("Google Drive", .productivity, "△"),
         listed("Google Forms", .productivity, "F"),
         listed("Google Maps", .productivity, "M"),
         listed("Google Meet", .scheduling, "M"),

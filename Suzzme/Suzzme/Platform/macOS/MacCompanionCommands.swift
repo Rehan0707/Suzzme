@@ -39,6 +39,13 @@ struct MacCompanionCommands: Commands {
             Button("Ask About This Screen") {
                 Task { await environment.askAboutCurrentScreen() }
             }
+            Button("Quick Proofread Selection") {
+                Task { await QuickProofreadController.shared.triggerProofread() }
+            }
+            Button("Magic Reply") {
+                Task { await MagicReplyController.shared.triggerMagicReply() }
+            }
+            .keyboardShortcut("r", modifiers: [.command, .shift])
             Divider()
             Button("Cancel Request") {
                 Task { await environment.cancelGlobalInteraction() }

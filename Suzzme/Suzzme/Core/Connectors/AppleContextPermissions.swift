@@ -11,9 +11,9 @@ enum SuzzmePermissionState: String, Sendable {
 
 actor AppleContextPermissions {
     private let eventStore: EKEventStore
-    private let contactStore: CNContactStore
+    private var contactStore: CNContactStore?
 
-    init(eventStore: EKEventStore = EKEventStore(), contactStore: CNContactStore = CNContactStore()) {
+    init(eventStore: EKEventStore = EKEventStore(), contactStore: CNContactStore? = nil) {
         self.eventStore = eventStore; self.contactStore = contactStore
     }
 
@@ -33,7 +33,9 @@ actor AppleContextPermissions {
             case .reminders:
                 if #available(iOS 17.0, macOS 14.0, *) { _ = try await eventStore.requestFullAccessToReminders() }
             case .contacts:
-                _ = try await contactStore.requestAccess(for: .contacts)
+                let store = contactStore ?? CNContactStore()
+                contactStore = store
+                _ = try await store.requestAccess(for: .contacts)
         }
         return status(for: kind)
     }

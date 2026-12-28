@@ -62,6 +62,7 @@ struct SuzzmePersistencePreparation: Sendable {
     let liveActivity = SuzzmeLiveActivityController()
     private var applicationPhase: ScenePhase = .inactive
     private var backgroundTask: Task<Void, Never>?
+    private var foregroundSummarySync: Task<Void, Never>?
     private var presentationTask: Task<Void, Never>?
     private var reduceMotion = false
     private var summaryActivityDate: Date?
@@ -106,6 +107,8 @@ struct SuzzmePersistencePreparation: Sendable {
         #elseif os(iOS)
         backgroundTask?.cancel()
         backgroundTask = nil
+        foregroundSummarySync?.cancel()
+        foregroundSummarySync = nil
         presentationTask?.cancel()
         presentationTask = nil
         await liveActivity.update(.idle)
@@ -119,6 +122,23 @@ struct SuzzmePersistencePreparation: Sendable {
         applicationPhase = phase
         backgroundTask?.cancel()
         backgroundTask = nil
+        foregroundSummarySync?.cancel()
+        foregroundSummarySync = nil
+        if phase == .active {
+            foregroundSummarySync = Task { @MainActor [weak self] in
+                var delay = 2
+                while !Task.isCancelled {
+                    guard let self, self.applicationPhase == .active else { return }
+                    if CompanionSummaryStore.currentUser != nil {
+                        await self.environment.loadCompanionSummary(automatic: true)
+                        delay = self.environment.companionError == nil ? 2 : min(delay * 2, 30)
+                    } else {
+                        delay = 2
+                    }
+                    do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                }
+            }
+        }
         updateLiveActivity(reduceMotion: reduceMotion)
         guard phase == .background else { return nil }
         backgroundTask = Task { [weak self] in
@@ -255,6 +275,13 @@ extension EnvironmentValues {
         return preparationTask
     }
 
+    func waitUntilReady() async {
+        if runtime != nil { return }
+        if let task = prepareIfNeeded() ?? preparationTask {
+            await task.value
+        }
+    }
+
     func retry() async {
         let previous: SuzzmePersistencePreparation
         let retiring: SuzzmeAppRuntime?
@@ -368,7 +395,7 @@ private struct SuzzmeStartupRecoveryView: View {
                 Text(isPreparing ? "Preparing Suzzme" : "Your saved information couldn’t be opened")
                     .font(.title2.weight(.semibold)).multilineTextAlignment(.center)
                     .accessibilityAddTraits(.isHeader)
-                Text(isPreparing ? "Opening your information on this device. The assistant will be ready shortly." : "Your saved information has not been changed. Try again, or continue with the available features.")
+                Text(isPreparing ? "Opening your saved information." : "Your saved information has not been changed. Try again, or continue with the available features.")
                     .foregroundStyle(SuzzmeTheme.textSecondary).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                 if isPreparing {
@@ -384,24 +411,20 @@ private struct SuzzmeStartupRecoveryView: View {
                 }
                 Button(isPreparing ? "Continue with limited features" : "Continue with available features", action: continueAction)
                     .buttonStyle(.bordered).controlSize(.large)
+                    .tint(SuzzmeTheme.textPrimary)
                     .disabled(!canContinue)
                     .accessibilityIdentifier("suzzme-startup-continue")
                 if !canContinue {
                     Text("Finishing the current request before reopening storage.")
                         .font(.footnote).foregroundStyle(SuzzmeTheme.textSecondary)
                 }
-                Text("Unavailable saved information will stay inaccessible until storage can be opened. You can retry without deleting it.")
-                    .font(.footnote).foregroundStyle(SuzzmeTheme.textSecondary)
-                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }
             .padding(SuzzmeTheme.Spacing.extraLarge)
-            .suzzmeContentSurface(cornerRadius: SuzzmeTheme.Radius.hero,
-                                  tint: SuzzmeTheme.intelligencePrimary.opacity(0.12))
             .frame(maxWidth: SuzzmeTheme.Layout.companionWidth)
             .frame(maxWidth: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(SuzzmeTheme.pageBackground.ignoresSafeArea())
+        .background { SuzzmeTheme.pageBackground.ignoresSafeArea() }
         .accessibilityIdentifier(isPreparing ? "suzzme-startup-preparing" : "suzzme-startup-recovery")
     }
 }

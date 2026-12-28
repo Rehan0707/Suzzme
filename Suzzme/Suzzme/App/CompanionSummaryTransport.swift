@@ -45,16 +45,30 @@ struct CompanionSummaryTransport {
         _ = try await perform(method: "POST", query: [URLQueryItem(name: "on_conflict", value: "firebase_uid")], body: data)
     }
 
+    func acknowledge(generation: String) async throws {
+        let data = try JSONEncoder().encode(["summary_generation": generation])
+        _ = try await perform(method: "POST", query: [], body: data,
+                              path: "rpc/acknowledge_companion_summary")
+    }
+
+    func loadReceipt() async throws -> Data {
+        try await perform(method: "GET", query: [
+            URLQueryItem(name: "select", value: "iphone_received_at,iphone_received_generation"),
+            URLQueryItem(name: "firebase_uid", value: "eq.\(uid)")
+        ])
+    }
+
     func remove() async throws {
         _ = try await perform(method: "DELETE", query: [URLQueryItem(name: "firebase_uid", value: "eq.\(uid)")])
     }
 
-    private func perform(method: String, query: [URLQueryItem], body: Data? = nil) async throws -> Data {
+    private func perform(method: String, query: [URLQueryItem], body: Data? = nil,
+                         path: String = "companion_summaries") async throws -> Data {
         guard projectURL.scheme == "https", projectURL.host != nil,
               !publishableKey.isEmpty, !uid.isEmpty, !token.isEmpty else {
             throw CompanionSummaryStoreError.configuration
         }
-        var components = URLComponents(url: projectURL.appending(path: "rest/v1/companion_summaries"), resolvingAgainstBaseURL: false)
+        var components = URLComponents(url: projectURL.appending(path: "rest/v1/\(path)"), resolvingAgainstBaseURL: false)
         components?.queryItems = query
         guard let url = components?.url else { throw CompanionSummaryStoreError.configuration }
         var request = URLRequest(url: url)
@@ -66,7 +80,9 @@ struct CompanionSummaryTransport {
         if let body {
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue("resolution=merge-duplicates,return=minimal", forHTTPHeaderField: "Prefer")
+            if path == "companion_summaries" {
+                request.setValue("resolution=merge-duplicates,return=minimal", forHTTPHeaderField: "Prefer")
+            }
         }
         do {
             try Task.checkCancellation()

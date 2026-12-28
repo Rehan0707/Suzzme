@@ -10,6 +10,9 @@ private final class MacGuidancePanel: NSPanel {
 /// A brief visual reference only. It cannot receive clicks or activate another app.
 @MainActor
 final class MacGuidanceOverlay {
+    nonisolated(unsafe) static var flightFlightHandler: (@MainActor (CGPoint, String, NSScreen, TimeInterval, Bool) -> Void)?
+    nonisolated(unsafe) static var flightDismissHandler: (@MainActor (EndReason, Bool) -> Void)?
+
     /// Image-free evidence admitted by this owner, never raw model coordinates.
     struct Presentation: Equatable {
         let reference: SpatialReference
@@ -77,6 +80,10 @@ final class MacGuidanceOverlay {
         let token = lifetimeToken
         let remainingAge = ScreenContext.maximumAgeSeconds - Date.now.timeIntervalSince(context.capturedAt)
         let lifetime = max(0, min(4, remainingAge))
+        if !companionPresent {
+            let allowsMotion = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            Self.flightFlightHandler?(target, reference.label, screen, lifetime, allowsMotion)
+        }
         autoHideTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .seconds(lifetime)) }
             catch { return }
@@ -113,12 +120,19 @@ final class MacGuidanceOverlay {
     func setCompanionPresent(_ present: Bool) {
         guard companionPresent != present else { return }
         companionPresent = present
+        if present {
+            Self.flightDismissHandler?(.invalidated, false)
+        }
         updateMarker()
     }
 
     func dismiss(reason: EndReason = .invalidated) {
         let ended = presentation ?? returningPresentation
         let keepsReturnOwnership = reason == .completed && companionPresent && onDismiss != nil
+        if !companionPresent {
+            let allowsMotion = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            Self.flightDismissHandler?(reason, allowsMotion)
+        }
         lifetimeToken = UUID()
         if let shownReference, let shownContext {
             retiredReference = shownReference
@@ -270,7 +284,7 @@ private struct MacGuidanceMarker: View {
                     .padding(.vertical, SuzzmeTheme.Spacing.xs)
                     .suzzmeGlassControlSurface(cornerRadius: SuzzmeTheme.Radius.largeSurface,
                                                tint: focusColor.opacity(0.1))
-                    .overlay(Capsule().stroke(focusColor.opacity(contrast == .increased ? 1 : 0.42), lineWidth: SuzzmeTheme.hairline))
+                    .overlay { Capsule().stroke(focusColor.opacity(contrast == .increased ? 1 : 0.42), lineWidth: SuzzmeTheme.hairline) }
                     .offset(y: allowsMotion && !arrived ? SuzzmeTheme.Spacing.xs : 0)
                     .frame(maxWidth: max(1, geometry.size.width - SuzzmeTheme.Spacing.medium),
                            alignment: labelAlignment(in: geometry.size.width))

@@ -123,6 +123,33 @@ struct IntegrationSetupGuide {
                 scopeFields: [],
                 documentationURL: "https://api.slack.com/apis"
             )
+        case "google-calendar":
+            return .init(
+                tokenURL: "https://console.cloud.google.com/apis/credentials",
+                tokenPlaceholder: "OAuth client or access token...",
+                tokenHint: "Connect via Google Account or enter your Google Calendar API credential.",
+                scopesDescription: "Requires calendar.readonly to read upcoming events and schedule details.",
+                scopeFields: [("calendar_id", "Calendar ID", "primary (default) or calendar email address")],
+                documentationURL: "https://developers.google.com/calendar/api"
+            )
+        case "google-drive":
+            return .init(
+                tokenURL: "https://console.cloud.google.com/apis/credentials",
+                tokenPlaceholder: "OAuth client or access token...",
+                tokenHint: "Connect via Google Account or enter your Google Drive API credential.",
+                scopesDescription: "Requires drive.readonly to access authorized documents and files.",
+                scopeFields: [("folder_id", "Folder ID (optional)", "Leave blank for recent files or enter target Google Drive Folder ID")],
+                documentationURL: "https://developers.google.com/drive/api"
+            )
+        case "outlook-calendar", "outlook":
+            return .init(
+                tokenURL: "https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
+                tokenPlaceholder: "MS Graph Token or Connect via Composio...",
+                tokenHint: "Connect via Composio or Microsoft Azure App Registration.",
+                scopesDescription: "Requires Calendars.Read and Mail.Read to access Outlook events and emails.",
+                scopeFields: [],
+                documentationURL: "https://learn.microsoft.com/en-us/graph/api/resources/calendar"
+            )
         case "discord":
             return .init(
                 tokenURL: "https://discord.com/developers/applications",
@@ -261,16 +288,34 @@ struct AppIntegrationSheet: View {
     }
 
     private var isConnected: Bool {
-        if item.id == "whatsapp" { return environment.whatsAppFolderConnected }
+        if item.id == "whatsapp" {
+            #if os(macOS)
+            return environment.whatsAppFolderConnected
+            #else
+            return false
+            #endif
+        }
         if item.id == "gmail" { return environment.gmailAccount.isConnected }
-        if item.id == "apple-mail" || item.id == "mail" { return true }
-        if item.id == "apple-notes" || item.id == "notes" { return true }
-        if item.id == "apple-messages" || item.id == "messages" || item.id == "imessage" { return true }
+        if let source = nativeInformationSource {
+            #if os(macOS)
+            if source == .messages && environment.selectedMessageChats.isEmpty { return false }
+            #endif
+            return environment.informationHealth.contains { $0.source == source && $0.enabled && $0.state == .healthy }
+        }
         if connectedAccount != nil { return true }
         if let service = item.integrationID, let recipe = ProviderReadRecipe.find(service), recipe.googleScope != nil {
             return environment.gmailAccount.hasGoogleAccess(service)
         }
         return false
+    }
+
+    private var nativeInformationSource: InformationSourceID? {
+        switch item.id {
+        case "apple-mail", "mail": .mail
+        case "apple-notes", "notes": .notes
+        case "apple-messages", "messages", "imessage": .messages
+        default: nil
+        }
     }
 
     private var isAppleNative: Bool {
@@ -285,42 +330,61 @@ struct AppIntegrationSheet: View {
         return item.id.hasPrefix("google-")
     }
 
+    private var usesStandaloneWhatsAppPicker: Bool {
+        #if os(macOS)
+        item.id == "whatsapp"
+        #else
+        false
+        #endif
+    }
+
     var body: some View {
         NavigationStack {
-            ScrollView(.vertical, showsIndicators: true) {
-                VStack(spacing: SuzzmeTheme.Spacing.large) {
-                    headerSection
-                    Divider().overlay(SuzzmeTheme.separator)
-
-                    if item.id == "whatsapp" {
-                        whatsAppSection
-                    } else if item.id == "gmail" {
-                        gmailSection
-                    } else if item.id == "apple-mail" || item.id == "mail" {
-                        appleMailSection
-                    } else if item.id == "apple-notes" || item.id == "notes" {
-                        appleNotesSection
-                    } else if item.id == "apple-messages" || item.id == "messages" || item.id == "imessage" {
-                        appleMessagesSection
-                    } else if isConnected {
-                        connectedStateSection
-                    } else if isAppleNative {
-                        appleNativeSection
-                    } else if isGoogleService {
-                        googleServiceSection
-                    } else {
-                        directAPIConnectionSection
+            if usesStandaloneWhatsAppPicker {
+                whatsAppSection
+            } else if nativeInformationSource == .messages {
+                #if os(macOS)
+                MessagesChatPicker()
+                #else
+                List { SelectedMessageImportView() }.suzzmeReadableList().navigationTitle("Shared messages")
+                #endif
+            } else if item.id == "gmail" {
+                GmailConnectionView()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { dismiss() }
+                        }
                     }
+            } else {
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(spacing: SuzzmeTheme.Spacing.large) {
+                        headerSection
+                        Divider().overlay(SuzzmeTheme.separator)
+
+                        if item.id == "whatsapp" {
+                            whatsAppSection
+                        } else if let source = nativeInformationSource {
+                            nativeSourceSection(source)
+                        } else if isGoogleService {
+                            googleServiceSection
+                        } else if isConnected {
+                            connectedStateSection
+                        } else if isAppleNative {
+                            appleNativeSection
+                        } else {
+                            directAPIConnectionSection
+                        }
+                    }
+                    .padding(SuzzmeTheme.Spacing.large)
                 }
-                .padding(SuzzmeTheme.Spacing.large)
-            }
-            .background(SuzzmeTheme.pageBackground)
-            .navigationTitle(item.name)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(isConnected ? "Done" : "Cancel") {
-                        connectionTask?.cancel()
-                        dismiss()
+                .background(SuzzmeTheme.pageBackground)
+                .navigationTitle(item.name)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(isConnected ? "Done" : "Cancel") {
+                            connectionTask?.cancel()
+                            dismiss()
+                        }
                     }
                 }
             }
@@ -673,138 +737,21 @@ struct AppIntegrationSheet: View {
 
     // MARK: - WhatsApp Section
     private var whatsAppSection: some View {
-        WhatsAppLocalView()
+        #if os(macOS)
+        WhatsAppLocalView(onDone: { dismiss() })
+        #else
+        Text("Connect selected WhatsApp chats in Suzzme on your Mac to include them in your shared Daily Summary.")
+        #endif
     }
 
-    // MARK: - Gmail Section
-    private var gmailSection: some View {
-        GmailConnectionView()
-    }
-
-    // MARK: - Apple Mail Section
-    private var appleMailSection: some View {
+    private func nativeSourceSection(_ source: InformationSourceID) -> some View {
         VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.medium) {
-            HStack(spacing: 12) {
-                Image(systemName: "envelope.fill")
-                    .font(.title2)
-                    .foregroundStyle(SuzzmeTheme.intelligencePrimary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Apple Mail on macOS")
-                        .font(.headline)
-                    Text("On-device AppleScript inbox reader with zero server proxy.")
-                        .font(.caption)
-                        .foregroundStyle(SuzzmeTheme.textSecondary)
-                }
-            }
-            .padding()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(SuzzmeTheme.controlFill, in: RoundedRectangle(cornerRadius: 12))
-
-            VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.small) {
-                Text("Suzzme safely queries recent messages from your Apple Mail inbox to surface important updates, invoices, billing alerts, and commitments in your Daily Summary.")
-                    .font(.subheadline)
-                    .foregroundStyle(SuzzmeTheme.textSecondary)
-
-                HStack {
-                    Label("Status: Active on this Mac", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(SuzzmeTheme.success)
-                    Spacer()
-                    Button("Sync Mail Now") {
-                        Task {
-                            await environment.setInformationEnabled(.mail, enabled: true)
-                            await environment.refreshInformation(force: true, source: .mail)
-                            await environment.prepareProactiveBriefing(showActivity: true)
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                }
-                .padding(.top, SuzzmeTheme.Spacing.xs)
-            }
+            Text("Suzzme reads recent data from \(source.title) on this Mac when source updates are enabled.")
+                .font(.subheadline)
+                .foregroundStyle(SuzzmeTheme.textSecondary)
+            InformationSourceControls(source: source, inclusionTitle: "Enable source updates")
         }
-    }
-
-    // MARK: - Apple Notes Section
-    private var appleNotesSection: some View {
-        VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.medium) {
-            HStack(spacing: 12) {
-                Image(systemName: "note.text")
-                    .font(.title2)
-                    .foregroundStyle(SuzzmeTheme.intelligencePrimary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Apple Notes on macOS")
-                        .font(.headline)
-                    Text("On-device NoteStore reader with gunzip and protobuf decoding.")
-                        .font(.caption)
-                        .foregroundStyle(SuzzmeTheme.textSecondary)
-                }
-            }
-            .padding()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(SuzzmeTheme.controlFill, in: RoundedRectangle(cornerRadius: 12))
-
-            VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.small) {
-                Text("Suzzme reads recent notes, checklists, and scratchpads from Apple Notes on this Mac to extract commitments, project updates, and meeting notes for your Daily Summary.")
-                    .font(.subheadline)
-                    .foregroundStyle(SuzzmeTheme.textSecondary)
-
-                HStack {
-                    Label("Status: Active on this Mac", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(SuzzmeTheme.success)
-                    Spacer()
-                    Button("Sync Notes Now") {
-                        Task {
-                            await environment.setInformationEnabled(.notes, enabled: true)
-                            await environment.refreshInformation(force: true, source: .notes)
-                            await environment.prepareProactiveBriefing(showActivity: true)
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                }
-                .padding(.top, SuzzmeTheme.Spacing.xs)
-            }
-        }
-    }
-
-    // MARK: - Apple Messages Section
-    private var appleMessagesSection: some View {
-        VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.medium) {
-            HStack(spacing: 12) {
-                Image(systemName: "message.fill")
-                    .font(.title2)
-                    .foregroundStyle(SuzzmeTheme.intelligencePrimary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Apple Messages on macOS")
-                        .font(.headline)
-                    Text("On-device iMessage database reader with typedstream decoding.")
-                        .font(.caption)
-                        .foregroundStyle(SuzzmeTheme.textSecondary)
-                }
-            }
-            .padding()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(SuzzmeTheme.controlFill, in: RoundedRectangle(cornerRadius: 12))
-
-            VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.small) {
-                Text("Suzzme safely queries recent iMessage and SMS conversations from chat.db on this Mac to identify active agreements, answers, and commitments in your daily overview.")
-                    .font(.subheadline)
-                    .foregroundStyle(SuzzmeTheme.textSecondary)
-
-                HStack {
-                    Label("Status: Active on this Mac", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(SuzzmeTheme.success)
-                    Spacer()
-                    Button("Sync Messages Now") {
-                        Task {
-                            await environment.setInformationEnabled(.messages, enabled: true)
-                            await environment.refreshInformation(force: true, source: .messages)
-                            await environment.prepareProactiveBriefing(showActivity: true)
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                }
-                .padding(.top, SuzzmeTheme.Spacing.xs)
-            }
-        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - Verification Logic

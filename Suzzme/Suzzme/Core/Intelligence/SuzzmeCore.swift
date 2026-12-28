@@ -8,15 +8,24 @@ struct SuzzmeCoreResponse: Sendable {
     let action: SuzzmeAction?
     let spatialReference: SpatialReference?
     let screenMetadata: ScreenContextMetadata?
+    var citations: [DeepResearchCitation]? = nil
+    var nextActions: [String]? = nil
+    var meetingTaskID: UUID? = nil
+    var followUpDraftTaskID: UUID? = nil
 
-    init(text: String, route: SuzzmeRoute, contextCount: Int, extractedItems: [SuzzmeItem], action: SuzzmeAction? = nil, spatialReference: SpatialReference? = nil, screenMetadata: ScreenContextMetadata? = nil) {
+    init(text: String, route: SuzzmeRoute, contextCount: Int, extractedItems: [SuzzmeItem], action: SuzzmeAction? = nil, spatialReference: SpatialReference? = nil, screenMetadata: ScreenContextMetadata? = nil, citations: [DeepResearchCitation]? = nil, nextActions: [String]? = nil) {
         self.text = text; self.route = route; self.contextCount = contextCount; self.extractedItems = extractedItems; self.action = action
         self.spatialReference = spatialReference; self.screenMetadata = screenMetadata
+        self.citations = citations
+        self.nextActions = nextActions
     }
 }
 
 /// Coordinates narrow engines; it owns no UI and exposes only concise progress.
 actor SuzzmeCore {
+    /// Optional hook for Learning Buddy background learning across sources.
+    nonisolated(unsafe) public static var learningBuddyBackgroundLearner: (@Sendable ([InformationEvent], [SuzzmeContextItem]) async -> Void)? = nil
+
     private let information: InformationEngine?
     private let proactive: ProactiveIntelligenceEngine?
     private let resourceContext: (any SuzzmeResourceContextProviding)?
@@ -26,6 +35,7 @@ actor SuzzmeCore {
     private let privacy: PrivacyEngine
     private let longTermMemory: LongTermMemoryEngine
     private let memoryStore: LongTermMemoryStore?
+    private let factDistiller: PassiveFactDistiller
     private let actionPlanner: SuzzmeActionPlanner
     private let actionCoordinator: SuzzmeActionExecutionCoordinator
     private let settingsPlanner: SuzzmeSettingsPlanner
@@ -38,6 +48,7 @@ actor SuzzmeCore {
 
     init(contextEngine: ContextEngine = ContextEngine(), router: IntelligenceRouter = IntelligenceRouter(), memory: SessionMemoryEngine = SessionMemoryEngine(), privacy: PrivacyEngine = PrivacyEngine(), memoryStore: LongTermMemoryStore? = nil, actionCoordinator: SuzzmeActionExecutionCoordinator? = nil, settingsCoordinator: SuzzmeSettingsCapabilityCoordinator? = nil, information: InformationEngine? = nil, proactive: ProactiveIntelligenceEngine? = nil, resourceContext: (any SuzzmeResourceContextProviding)? = nil) {
         self.contextEngine = contextEngine; self.router = router; self.memory = memory; self.privacy = privacy; self.longTermMemory = LongTermMemoryEngine(); self.memoryStore = memoryStore
+        self.factDistiller = PassiveFactDistiller(privacy: privacy)
         self.information = information
         self.proactive = proactive
         self.resourceContext = resourceContext
@@ -370,12 +381,14 @@ actor SuzzmeCore {
         if isDailyOverviewRequest(text), proactive != nil {
             // The explicit day question uses the same bounded relevance and
             // source-health pipeline as the Daily Summary screen.
-            try? await information?.refresh(force: true)
+            try? await information?.refresh(sources: InformationSourceID.dailySummarySources, force: true, supersede: true)
             try ensureActive(requestID)
             do {
-                let snapshot = try await prepareProactiveBriefing(from: sources, now: .now, profileName: profileName)
-                if let briefing = snapshot.briefing,
-                   !briefing.items.isEmpty || !briefing.healthLimitations.isEmpty {
+                let now = Date.now
+                let agendaDay = isTodayAgendaRequest(text) ? Calendar.current.dateInterval(of: .day, for: now) : nil
+                let snapshot = try await prepareProactiveBriefing(from: sources, now: now, profileName: profileName, agendaDay: agendaDay)
+                try ensureActive(requestID)
+                if let briefing = snapshot.briefing {
                     guard await memory.rememberReadOnlyExchange(question: text, answer: briefing.narration, requestID: requestID) else { throw CancellationError() }
                     await progress(.success)
                     return .init(text: briefing.narration, route: .localContext, contextCount: briefing.items.count, extractedItems: [])
@@ -416,19 +429,60 @@ actor SuzzmeCore {
             replacingReminders: replacingReminders, requestID: requestID) else { throw CancellationError() }
         try ensureActive(requestID)
         let currentSession = await memory.snapshot()
-        let context = SessionMemoryEngine.merging(currentSession.contextItems, with: gatheredContext).filter {
+        var memoryContextItems: [SuzzmeContextItem] = []
+        if let memoryStore, await memoryStore.isEnabled() {
+            if let records = try? await memoryStore.memories(limit: 50) {
+                let matches = longTermMemory.relevantMemories(records, query: text)
+                memoryContextItems = matches.map { record in
+                    SuzzmeContextItem(
+                        sourceIdentifier: "memory:\(record.id)",
+                        content: "\(record.name): \(record.detail)",
+                        timestamp: .now,
+                        entities: [record.name],
+                        intent: .information,
+                        sensitivity: .personal,
+                        metadata: ["source": "memory", "title": record.name, "category": record.type.rawValue]
+                    )
+                }
+            }
+        }
+        let mergedContext = SessionMemoryEngine.merging(currentSession.contextItems, with: gatheredContext + memoryContextItems)
+        let context = mergedContext.filter {
             !collection.unavailableSources.contains($0.metadata["source"] ?? "")
         }
         await progress(.reasoning)
         let response = try await router.route(text: text, context: context, conversation: session.turns,
             screenUnderstanding: currentSession.screenUnderstanding, existingFingerprints: existingFingerprints)
         guard activeRequestID == requestID else { throw CancellationError() }
-        let answer = collection.unavailableSources.contains("reminders")
+        let answer = (text.localizedCaseInsensitiveContains("reminder") || SuzzmeQuestionIntent.classify(text) == .unfinished) && collection.unavailableSources.contains("reminders")
             ? "I couldn’t check Reminders right now. " + response.text : response.text
         guard await memory.rememberReadOnlyExchange(question: text, answer: answer, requestID: requestID) else { throw CancellationError() }
         try ensureActive(requestID)
         await progress(.success)
-        return .init(text: answer, route: response.route, contextCount: context.count, extractedItems: response.extractedItems)
+
+        // Asynchronously distill durable facts from this exchange in the background.
+        // Follows the defensive OpenJarvis contract: runs with .background priority,
+        // checks isEnabled() and PrivacyEngine, and never impacts caller latency.
+        if let memoryStore, await memoryStore.isEnabled() {
+            let distiller = factDistiller
+            Task(priority: .background) {
+                let facts = distiller.distill(userText: text, assistantText: answer)
+                for fact in facts {
+                    _ = try? await memoryStore.recordLearnedFact(fact)
+                }
+            }
+        }
+
+        // Asynchronously update Learning Buddy from recent sources and session context
+        if let information, let learner = Self.learningBuddyBackgroundLearner {
+            Task(priority: .background) {
+                if let events = try? await information.retrieve(.init(sources: InformationSourceID.dailySummarySources)) {
+                    await learner(events, context)
+                }
+            }
+        }
+
+        return .init(text: answer, route: response.route, contextCount: context.count, extractedItems: response.extractedItems, citations: response.citations, nextActions: response.nextActions)
     }
 
     /// Authorized Information projection into the existing question route. No
@@ -489,20 +543,55 @@ actor SuzzmeCore {
     func clearSession() async { settingsFollowUp = nil; await memory.clear() }
 
     func scheduleFocusBlock(title: String, start: Date, end: Date) async throws -> SuzzmeCapabilityResult {
+        guard start > .now, end > start, await actionCoordinator.pendingPlan() == nil else {
+            throw SuzzmeCapabilityError.staleRequest
+        }
         let requestID = UUID()
         await actionCoordinator.begin(requestID: requestID)
         let plan = SuzzmeActionPlan(
             requestID: requestID,
             capability: .calendar,
             operation: .create,
-            payload: .calendar(SuzzmeCalendarAction(title: title, startDate: start, endDate: end)),
+            payload: .calendar(SuzzmeCalendarAction(title: title, startDate: start, endDate: end, requiresFreeSlot: true)),
             risk: .consequentialWrite,
             requiresConfirmation: true
         )
-        let proposed = try await actionCoordinator.propose(plan)
-        let result = try await actionCoordinator.confirm(actionID: proposed.id, requestID: requestID)
-        return result
+        do {
+            let proposed = try await actionCoordinator.propose(plan)
+            return try await actionCoordinator.confirm(actionID: proposed.id, requestID: requestID)
+        } catch {
+            await actionCoordinator.cancel(requestID: requestID)
+            throw error
+        }
     }
+
+    #if os(macOS)
+    func reviewCalendarMove(_ move: CalendarPreparation.Move, to option: DateInterval) async throws -> SuzzmeActionPlan {
+        guard move.options.contains(option), move.event.interval.start > .now, option.start > .now,
+              await actionCoordinator.pendingPlan() == nil else { throw SuzzmeCapabilityError.staleRequest }
+        let requestID = UUID()
+        let plan = SuzzmeActionPlan(
+            requestID: requestID, capability: .calendar, operation: .update,
+            payload: .calendar(.init(title: move.event.title, startDate: option.start, endDate: option.end,
+                                     targetIdentifier: move.eventIdentifier, expectedFingerprint: move.fingerprint,
+                                     requiresFreeSlot: true)),
+            risk: .consequentialWrite
+        )
+        await actionCoordinator.begin(requestID: requestID)
+        do { return try await actionCoordinator.propose(plan) }
+        catch {
+            await actionCoordinator.cancel(requestID: requestID)
+            throw error
+        }
+    }
+
+    func confirmCalendarMove(_ plan: SuzzmeActionPlan) async throws -> SuzzmeCapabilityResult {
+        guard plan.operation == .update, case let .calendar(action) = plan.payload, action.requiresFreeSlot == true else {
+            throw SuzzmeCapabilityError.staleRequest
+        }
+        return try await actionCoordinator.confirm(actionID: plan.id, requestID: plan.requestID)
+    }
+    #endif
 
     func proactivePreferences() async throws -> ProactivePreferences {
         guard let proactive else { throw ProactiveError.invalidState }
@@ -514,9 +603,13 @@ actor SuzzmeCore {
         try await proactive.updatePreferences(preferences)
     }
 
-    func prepareProactiveBriefing(from sources: [any ContextSource], now: Date = .now, profileName: String? = nil, rememberInSession: Bool = true, calendar: Calendar = .current, summaryCutoff: Date? = nil) async throws -> ProactiveSnapshot {
+    func prepareProactiveBriefing(from sources: [any ContextSource], now: Date = .now, profileName: String? = nil, rememberInSession: Bool = true, calendar: Calendar = .current, summaryCutoff: Date? = nil, agendaDay: DateInterval? = nil, edition: ScheduledSummaryEdition? = nil) async throws -> ProactiveSnapshot {
         guard let proactive else { throw ProactiveError.invalidState }
-        let snapshot = try await proactive.prepare(from: sources, now: now, calendar: calendar, profileName: profileName, summaryCutoff: summaryCutoff)
+        // The live agenda can include upcoming events. Only the rolling
+        // summary can update the stored or shared briefing.
+        let cutoff = agendaDay == nil ? summaryCutoff ?? now : nil
+        let snapshot = try await proactive.prepare(from: sources, now: now, calendar: calendar, profileName: profileName,
+            summaryCutoff: cutoff, informationSources: InformationSourceID.dailySummarySources, agendaDay: agendaDay, edition: edition)
         if rememberInSession, let briefing = snapshot.briefing {
             let context = briefing.items.prefix(ProactiveLimits.briefingItems).map { item in
                 let provenance = snapshot.dailyContext?.entries.first { $0.id == item.candidateID }
@@ -545,23 +638,34 @@ actor SuzzmeCore {
         return snapshot
     }
 
+    private func isTodayAgendaRequest(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        return lower.contains("what do i have today") || lower.contains("what matters today")
+    }
+
     private func isDailyOverviewRequest(_ text: String) -> Bool {
         let lower = text.lowercased()
+        if lower.contains("plan my day") || lower.contains("plan the further things") { return false }
         return SuzzmeQuestionIntent.classify(text) == .priorities && !lower.contains("tomorrow")
             || lower.contains("what do i have today")
             || lower.contains("what happened in my projects today")
             || lower.contains("what matters today")
             || lower.contains("daily summary")
             || lower.contains("summarize my day")
+            || lower.contains("tell me about my day")
             || lower.contains("summarize the day")
             || lower.contains("summarize past 12")
             || lower.contains("past 12 hrs")
             || lower.contains("past 12 hours")
             || lower.contains("last 12 hrs")
             || lower.contains("last 12 hours")
-            || lower.contains("plan the further things")
-            || lower.contains("plan my day")
-            || lower.contains("tell me about my day")
+            || lower.contains("morning digest")
+            || lower.contains("morning briefing")
+            || lower.contains("read my morning digest")
+            || lower.contains("play my morning digest")
+            || lower.contains("listen to my day")
+            || lower.contains("listen to daily summary")
+            || lower.contains("listen to my briefing")
     }
 
     private static func isReferentialReminderRequest(_ text: String) -> Bool {

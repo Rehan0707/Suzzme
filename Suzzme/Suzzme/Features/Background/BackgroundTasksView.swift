@@ -73,6 +73,39 @@ struct BackgroundTasksView: View {
                 }
             }
 
+            if let preparation = environment.preparedCalendar {
+                Section("Ready to review") {
+                    CalendarPreparationView(preparation: preparation)
+                }
+            }
+
+            MeetingPreparationRoutineSection()
+
+            if !environment.meetingTasks.isEmpty || environment.meetingTaskError != nil {
+                Section("Delegated meetings") {
+                    ForEach(environment.meetingTasks) { task in
+                        MeetingPreparationTaskView(taskID: task.id)
+                    }
+                    if let error = environment.meetingTaskError {
+                        Text(error).foregroundStyle(SuzzmeTheme.textSecondary)
+                    }
+                    Button("Refresh meeting tasks") { environment.requestMeetingPreparation() }
+                        .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
+                }
+            }
+
+            if !environment.followUpDrafts.isEmpty || environment.followUpDraftError != nil {
+                Section("Follow-up drafts") {
+                    ForEach(environment.followUpDrafts) { task in
+                        FollowUpDraftTaskView(taskID: task.id)
+                    }
+                    if let error = environment.followUpDraftError {
+                        Text(error).foregroundStyle(SuzzmeTheme.textSecondary)
+                        Button("Try again") { environment.requestFollowUpPreparation(retryUnavailable: true) }
+                    }
+                }
+            }
+
             Section {
                 if history.isEmpty {
                     SuzzmeEmptyState(

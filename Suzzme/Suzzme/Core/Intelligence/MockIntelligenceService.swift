@@ -29,7 +29,7 @@ struct MockIntelligenceService: IntelligenceService {
         let assignment = item("Complete DSA Assignment", "Carried over from yesterday. Finish the graph traversal exercises.", .reminders, .task, .important, time(20, day: -1), yesterday: true)
         let completed = item("Review lecture notes", "You made time to catch up.", .notes, .task, .normal, time(8), completed: true)
         let hour = calendar.component(.hour, from: date)
-        let salutation = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening"
+        let salutation = (hour >= 5 && hour < 12) ? "Good morning" : (hour >= 12 && hour < 17) ? "Good afternoon" : "Good evening"
         return DailyBriefing(date: today, greeting: "\(salutation), \(name)",
                              summary: "One opportunity worth a look. Three moments to plan around. A task to pick back up.",
                              importantItems: [opportunity], upcomingItems: events,

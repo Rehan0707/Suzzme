@@ -125,17 +125,19 @@ enum SuzzmeSystemPresenceState: String, Sendable, Codable, CaseIterable {
 }
 
 enum SuzzmeKeyboardShortcut: String, CaseIterable, Codable, Sendable {
+    case commandPeriod
     case controlOption
     case commandOptionSpace
     case commandShiftSpace
     case commandOptionReturn
     case disabled
 
-    static let defaultValue: Self = .controlOption
+    static let defaultValue: Self = .commandPeriod
     static let defaultsKey = "suzzme.invocation.shortcut"
 
     var title: String {
         switch self {
+        case .commandPeriod: "⌘. Command + Period"
         case .controlOption: "⌃⌥ Control + Option"
         case .commandOptionSpace: "⌘⌥ Space"
         case .commandShiftSpace: "⌘⇧ Space"
@@ -206,6 +208,7 @@ struct SuzzmePushToTalkEdgeReducer: Sendable {
         let requiredModifiers: SuzzmeShortcutModifiers
         let primaryKey: UInt16?
         switch shortcut {
+        case .commandPeriod: requiredModifiers = .command; primaryKey = 47
         case .controlOption: requiredModifiers = [.control, .option]; primaryKey = nil
         case .commandOptionSpace: requiredModifiers = [.command, .option]; primaryKey = 49
         case .commandShiftSpace: requiredModifiers = [.command, .shift]; primaryKey = 49
@@ -272,10 +275,14 @@ final class InvocationCoordinator {
     var cursorCompanionEnabled: Bool {
         didSet { defaults.set(cursorCompanionEnabled, forKey: Self.cursorCompanionEnabledKey) }
     }
+    var lidTapEnabled: Bool {
+        didSet { defaults.set(lidTapEnabled, forKey: Self.lidTapEnabledKey) }
+    }
     nonisolated static let globalPushToTalkEnabledKey = "suzzme.invocation.globalPushToTalkEnabled"
     nonisolated static let presenceThemeKey = "suzzme.presence.theme"
     nonisolated static let presenceAnimationKey = "suzzme.presence.animation"
     nonisolated static let cursorCompanionEnabledKey = "suzzme.presence.cursorCompanion"
+    nonisolated static let lidTapEnabledKey = "suzzme.presence.lidTap"
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -284,6 +291,7 @@ final class InvocationCoordinator {
         self.presenceTheme = defaults.string(forKey: Self.presenceThemeKey).flatMap(SuzzmePresenceTheme.init(rawValue:)) ?? .suzzmePurple
         self.presenceAnimation = defaults.string(forKey: Self.presenceAnimationKey).flatMap(SuzzmePresenceAnimation.init(rawValue:)) ?? .gentle
         self.cursorCompanionEnabled = defaults.bool(forKey: Self.cursorCompanionEnabledKey)
+        self.lidTapEnabled = defaults.object(forKey: Self.lidTapEnabledKey) as? Bool ?? true
     }
 
     var isActive: Bool { activeRequestID != nil }
@@ -306,6 +314,7 @@ final class InvocationCoordinator {
 
     static let pendingVoiceInvocationKey = "suzzme.invocation.pendingVoice"
     static let pendingDailySummaryKey = "suzzme.invocation.pendingDailySummary"
+    static let dailySummaryRequested = Notification.Name("suzzme.invocation.dailySummaryRequested")
 
     static func requestSystemVoiceInvocation(defaults: UserDefaults = .standard) {
         defaults.set(true, forKey: pendingVoiceInvocationKey)
@@ -313,6 +322,7 @@ final class InvocationCoordinator {
 
     static func requestSystemDailySummary(defaults: UserDefaults = .standard) {
         defaults.set(true, forKey: pendingDailySummaryKey)
+        NotificationCenter.default.post(name: dailySummaryRequested, object: nil)
     }
 
     func consumeSystemVoiceInvocation() -> Bool {

@@ -265,11 +265,15 @@ struct DayPlanFocusView: View {
     }
 
     private func scheduleBlock(_ block: ProposedFocusBlock) {
+        guard let snapshot = environment.proactiveSnapshot?.dailyContext else {
+            scheduleError = "Refresh Today before adding focus time."
+            return
+        }
         isSchedulingID = block.id
         scheduleError = nil
         Task {
             defer { isSchedulingID = nil }
-            let success = await environment.scheduleFocusBlock(block)
+            let success = await environment.scheduleFocusBlock(block, reviewedSnapshot: snapshot)
             if !success {
                 scheduleError = "Couldn't add to Apple Calendar. Check Calendar permission in System Settings."
             }

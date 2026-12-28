@@ -28,10 +28,10 @@ struct MacBackgroundPreparationView: View {
                 SuzzmeFace(state: .idle, color: primaryText, animation: .minimal)
                     .frame(width: SuzzmeTheme.Layout.touchTarget, height: SuzzmeTheme.Layout.touchTarget)
                 VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.xxs) {
-                    Text("Daily Summary")
+                    Text(systemSurface ? activity.title : "Daily Summary")
                         .font(.headline)
                         .foregroundStyle(primaryText)
-                    Text("Background task")
+                    Text(systemSurface ? "Daily Summary" : "Background task")
                         .font(.caption)
                         .foregroundStyle(secondaryText)
                 }
@@ -39,12 +39,14 @@ struct MacBackgroundPreparationView: View {
             }
 
             VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.xs) {
-                HStack(alignment: .firstTextBaseline, spacing: SuzzmeTheme.Spacing.xs) {
-                    statusSymbol
-                    Text(activity.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(primaryText)
-                        .fixedSize(horizontal: false, vertical: true)
+                if !systemSurface {
+                    HStack(alignment: .firstTextBaseline, spacing: SuzzmeTheme.Spacing.xs) {
+                        statusSymbol
+                        Text(activity.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(primaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Text(activity.message)
                     .font(.subheadline)
@@ -99,7 +101,7 @@ struct MacBackgroundPreparationView: View {
             } label: {
                 Text(activity.isStopping ? "Stopping…" : "Stop")
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
+                    .frame(minHeight: systemSurface ? SuzzmeTheme.Layout.touchTarget - 12 : SuzzmeTheme.Layout.touchTarget)
             }
             .disabled(!activity.canStop)
             .buttonStyle(.bordered)
@@ -112,7 +114,7 @@ struct MacBackgroundPreparationView: View {
             Button(action: onOpenSummary) {
                 Text("Open Summary")
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
+                    .frame(minHeight: systemSurface ? SuzzmeTheme.Layout.touchTarget - 12 : SuzzmeTheme.Layout.touchTarget)
             }
             .buttonStyle(.bordered)
             .tint(primaryText)
@@ -122,7 +124,7 @@ struct MacBackgroundPreparationView: View {
         Button(action: onOpenTasks) {
             Text("Open Tasks")
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
+                .frame(minHeight: systemSurface ? SuzzmeTheme.Layout.touchTarget - 12 : SuzzmeTheme.Layout.touchTarget)
         }
         .buttonStyle(.bordered)
         .tint(primaryText)

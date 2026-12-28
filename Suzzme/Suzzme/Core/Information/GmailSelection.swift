@@ -26,7 +26,7 @@ struct GmailSelection: Codable, Sendable, Equatable {
         generation = try values.decode(UUID.self, forKey: .generation)
         includeBodies = try values.decodeIfPresent(Bool.self, forKey: .includeBodies) ?? false
     }
-    var prefix: String { "selection:" + generation.uuidString + ":" }
+    var prefix: String { "selection:" + generation.uuidString + ":triaged:" }
 }
 enum GmailSelectionStore {
     static func load(accountID: String, defaults: UserDefaults = .standard) -> GmailSelection? {
@@ -37,7 +37,7 @@ enum GmailSelectionStore {
         defaults.set(try JSONEncoder().encode(GmailSelection(mode: mode, generation: UUID(), includeBodies: includeBodies)), forKey: key(accountID))
     }
     static func remove(accountID: String, defaults: UserDefaults = .standard) { defaults.removeObject(forKey: key(accountID)) }
-    private static func key(_ id: String) -> String {
+    static func key(_ id: String) -> String {
         "suzzme.gmail.selection." + SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }

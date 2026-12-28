@@ -1,5 +1,8 @@
 #if os(macOS)
 import SwiftUI
+import ApplicationServices
+import AVFoundation
+import CoreGraphics
 
 /// Desktop navigation for the existing settings screens. Preferences remain
 /// owned by their original controllers and persistence stores.
@@ -19,17 +22,13 @@ struct MacSettingsView: View {
                         row(.voice)
                         row(.presence)
                         row(.shortcuts)
+                        row(.localModel)
                     }
-                    sidebarSection("Intelligence") {
+                    sidebarSection("Intelligence & privacy") {
                         row(.integrations)
-                        row(.sources)
                         row(.summary)
-                        row(.memory)
-                    }
-                    sidebarSection("Your controls") {
+                        row(.permissionsHelp)
                         row(.privacy)
-                        row(.notifications)
-                        row(.accessibility)
                     }
                     row(.about)
                     #if DEBUG
@@ -42,7 +41,7 @@ struct MacSettingsView: View {
                 .padding(.horizontal, SuzzmeTheme.Spacing.xs)
                 .padding(.vertical, SuzzmeTheme.Spacing.medium)
             }
-            .background(.regularMaterial)
+            .background(SuzzmeTheme.sidebar)
             .navigationTitle("Settings")
             .navigationSplitViewColumnWidth(
                 min: SuzzmeTheme.Layout.sidebarMin,
@@ -61,12 +60,7 @@ struct MacSettingsView: View {
         .navigationSplitViewStyle(.balanced)
         .tint(SuzzmeTheme.controlAccent)
         .background(SuzzmeTheme.pageBackground)
-        .onChange(of: environment.integrations.browserHandoff.request?.id, initial: true) { _, _ in
-            if environment.integrations.browserHandoff.phase == .setup { selection = .integrations }
-        }
-        .onChange(of: environment.integrations.browserHandoff.phase) { _, phase in
-            if phase == .setup { selection = .integrations }
-        }
+
     }
 
     private func row(_ section: MacSettingsSection) -> some View {
@@ -81,7 +75,9 @@ struct MacSettingsView: View {
     private func sidebarSection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.xxs) {
             Text(title)
-                .font(.caption.weight(.semibold))
+                .font(SuzzmeTheme.Typography.metadata)
+                .tracking(SuzzmeTheme.Typography.metadataTracking)
+                .textCase(.uppercase)
                 .foregroundStyle(SuzzmeTheme.textSecondary)
                 .padding(.horizontal, SuzzmeTheme.Spacing.small)
                 .padding(.bottom, SuzzmeTheme.Spacing.xxs)
@@ -97,12 +93,10 @@ struct MacSettingsView: View {
         case .presence: PresenceSettingsView()
         case .shortcuts: InvocationSettingsView()
         case .integrations: IntegrationsView(receivesBrowserSetup: true)
-        case .sources: SourcesView()
         case .summary: ProactiveIntelligenceSettingsView()
-        case .memory: MemoryView()
+        case .localModel: LocalModelSettingsView()
+        case .permissionsHelp: MacPermissionsHelpView()
         case .privacy: PrivacyView()
-        case .notifications: SummaryNotificationsView()
-        case .accessibility: CompanionAccessibilityView()
         case .about: AboutSuzzmeView()
         #if DEBUG
         case .brainLab: SuzzmeBrainLabView()
@@ -112,24 +106,81 @@ struct MacSettingsView: View {
     }
 }
 
-private struct MacGeneralSettingsView: View {
-    @AppStorage("suzzme.appearance") private var appearancePreference = SuzzmeAppearance.system.rawValue
+struct MacPermissionsHelpView: View {
+    @Environment(AppEnvironment.self) private var environment
+    @Environment(MacLaunchAtLoginController.self) private var launchAtLogin
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var accessibilityAllowed = false
+    @State private var screenRecordingAllowed = false
+    @State private var microphoneAllowed = false
+
+    private var permissions: [(title: String, granted: Bool)] {
+        [
+            ("Accessibility", accessibilityAllowed),
+            ("Screen Recording", screenRecordingAllowed),
+            ("Microphone", microphoneAllowed),
+            ("Calendar", environment.sourcePermissions[.calendar] == .authorized),
+            ("Reminders", environment.sourcePermissions[.reminders] == .authorized),
+            ("Summary Notifications", environment.summaryNotificationsAuthorized)
+        ]
+    }
 
     var body: some View {
         Form {
-            Section {
-                HStack(spacing: SuzzmeTheme.Spacing.medium) {
-                    SuzzmeFace(color: SuzzmeTheme.textPrimary, lineWidth: 2.8)
-                        .frame(width: SuzzmeTheme.Spacing.extraLarge, height: SuzzmeTheme.Spacing.extraLarge)
-                    VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.xxs) {
-                        Text("Make Suzzme yours").font(.headline)
-                        Text("A quieter companion, ready when you need it.")
-                            .font(.subheadline)
-                            .foregroundStyle(SuzzmeTheme.textSecondary)
+            Section("Startup") {
+                Toggle("Launch at login", isOn: Binding(
+                    get: { launchAtLogin.isRequested },
+                    set: { launchAtLogin.setRequested($0) }
+                ))
+                Text(launchAtLogin.statusMessage).font(.caption).foregroundStyle(SuzzmeTheme.textSecondary)
+                if launchAtLogin.needsApproval || launchAtLogin.errorMessage != nil {
+                    Button("Open Login Items Settings") { launchAtLogin.openLoginItemsSettings() }
+                }
+                if let error = launchAtLogin.errorMessage {
+                    Text(error).font(.caption).foregroundStyle(SuzzmeTheme.textSecondary)
+                }
+            }
+            Section("System access") {
+                ForEach(permissions.indices, id: \.self) { index in
+                    let permission = permissions[index]
+                    LabeledContent(permission.title) {
+                        Label(permission.granted ? "Granted" : "Not granted",
+                              systemImage: permission.granted ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(permission.granted ? SuzzmeTheme.success : SuzzmeTheme.textSecondary)
                     }
                 }
-                .padding(.vertical, SuzzmeTheme.Spacing.xs)
+                Button("Review in System Settings…") {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security") {
+                        openURL(url)
+                    }
+                }
             }
+        }
+        .suzzmeSettingsForm()
+        .navigationTitle("Permissions")
+        .task { await refresh() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await refresh() } }
+        }
+    }
+
+    private func refresh() async {
+        launchAtLogin.refresh()
+        accessibilityAllowed = AXIsProcessTrusted()
+        screenRecordingAllowed = CGPreflightScreenCaptureAccess()
+        microphoneAllowed = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        await environment.refreshSourcePermissions()
+    }
+}
+
+private struct MacGeneralSettingsView: View {
+    @AppStorage("suzzme.appearance") private var appearancePreference = SuzzmeAppearance.system.rawValue
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        Form {
             Section {
                 Picker("Appearance", selection: $appearancePreference) {
                     ForEach(SuzzmeAppearance.allCases) { appearance in
@@ -140,14 +191,15 @@ private struct MacGeneralSettingsView: View {
             } header: {
                 Text("App appearance")
             } footer: {
-                Text("System follows your Mac’s Light or Dark appearance. Suzzme’s color follows your companion choice in Presence appearance.")
+                Text("System follows your Mac’s Light or Dark appearance.")
             }
             Section {
-                NavigationLink("Voice and spoken responses") { VoiceSettingsView() }
-                NavigationLink("Presence appearance") { PresenceSettingsView() }
-                NavigationLink("Shortcuts and controls") { InvocationSettingsView() }
+                LabeledContent("Reduce Motion", value: reduceMotion ? "On" : "Off")
+                LabeledContent("Reduce Transparency", value: reduceTransparency ? "On" : "Off")
             } header: {
-                Text("Make it comfortable")
+                Text("Accessibility")
+            } footer: {
+                Text("Suzzme automatically follows your Mac’s System Accessibility preferences.")
             }
         }
         .suzzmeSettingsForm()
@@ -155,8 +207,8 @@ private struct MacGeneralSettingsView: View {
 }
 
 private enum MacSettingsSection: String, Identifiable {
-    case profile, general, voice, presence, shortcuts, integrations, sources
-    case summary, memory, privacy, notifications, accessibility, about
+    case profile, general, voice, presence, shortcuts, localModel
+    case integrations, summary, permissionsHelp, privacy, about
     #if DEBUG
     case brainLab, motionLab
     #endif
@@ -170,13 +222,11 @@ private enum MacSettingsSection: String, Identifiable {
         case .voice: "Voice"
         case .presence: "Presence"
         case .shortcuts: "Shortcuts"
+        case .localModel: "On-Device Model"
         case .integrations: "Integrations"
-        case .sources: "Sources"
         case .summary: "Daily Summary"
-        case .memory: "Personal Memory"
+        case .permissionsHelp: "Permissions"
         case .privacy: "Privacy"
-        case .notifications: "Notifications"
-        case .accessibility: "Accessibility"
         case .about: "About Suzzme"
         #if DEBUG
         case .brainLab: "Brain Lab"
@@ -192,13 +242,11 @@ private enum MacSettingsSection: String, Identifiable {
         case .voice: "speaker.wave.2"
         case .presence: "face.smiling"
         case .shortcuts: "command"
+        case .localModel: "cpu"
         case .integrations: "puzzlepiece.extension"
-        case .sources: "tray.2"
         case .summary: "sun.horizon"
-        case .memory: "square.stack.3d.up"
+        case .permissionsHelp: "checkmark.shield"
         case .privacy: "lock.shield"
-        case .notifications: "bell"
-        case .accessibility: "accessibility"
         case .about: "info.circle"
         #if DEBUG
         case .brainLab: "brain"

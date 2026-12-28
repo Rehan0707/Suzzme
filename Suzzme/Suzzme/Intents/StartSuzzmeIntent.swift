@@ -46,10 +46,40 @@ struct SuzzmeAppShortcuts: AppShortcutsProvider {
             intent: OpenDailySummaryIntent(),
             phrases: [
                 "Open my \(.applicationName) Daily Summary",
-                "Hear my \(.applicationName) summary"
+                "Hear my \(.applicationName) summary",
+                "Summarize the last twelve hours with \(.applicationName)"
             ],
             shortTitle: "Daily Summary",
             systemImageName: "sun.horizon.fill"
+        )
+        AppShortcut(
+            intent: PlanMyDayIntent(),
+            phrases: [
+                "Plan my day with \(.applicationName)",
+                "Plan today in \(.applicationName)",
+                "What's my focus with \(.applicationName)"
+            ],
+            shortTitle: "Plan My Day",
+            systemImageName: "calendar.badge.clock"
+        )
+        AppShortcut(
+            intent: GetDailySummaryIntent(),
+            phrases: [
+                "What's my \(.applicationName) daily summary",
+                "Get my \(.applicationName) summary"
+            ],
+            shortTitle: "Get Summary",
+            systemImageName: "doc.text.fill"
+        )
+        AppShortcut(
+            intent: PrepareZoomMeetingIntent(),
+            phrases: [
+                "Prepare for my Zoom call with \(.applicationName)",
+                "Prepare for my next meeting in \(.applicationName)",
+                "Check my Zoom meeting with \(.applicationName)"
+            ],
+            shortTitle: "Prepare Zoom Meeting",
+            systemImageName: "video.fill"
         )
     }
 }

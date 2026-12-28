@@ -10,7 +10,9 @@ struct DailyContextView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("suzzme.profile.name") private var profileName = ""
     @State private var showsCompanion = false
+    #if os(iOS)
     @State private var startsVoiceFromHome = false
+    #endif
     @State private var question = ""
     @State private var checkedSources = false
     @State private var selectedDate = Date.now
@@ -79,11 +81,101 @@ struct DailyContextView: View {
         }
     }
 
+    #if os(macOS)
+    @State private var recentAnnouncements: [InformationEvent] = []
+
+    private var announcements: [InformationEvent] {
+        let now = Date.now
+        guard environment.informationHealth.contains(where: {
+            $0.source == .whatsapp && $0.enabled && $0.state == .healthy
+        }) else { return [] }
+        return Array(recentAnnouncements.filter {
+            $0.source == .whatsapp && $0.entities.contains("announcement")
+                && $0.objectState == .active && !$0.isSuperseded
+                && $0.expiresAt > now
+        }.sorted { $0.sourceUpdatedAt > $1.sourceUpdatedAt }.prefix(5))
+    }
+
+    @ViewBuilder private var announcementSection: some View {
+        if !announcements.isEmpty {
+            SuzzmeSectionHeader(title: "Important announcements")
+            ForEach(announcements) { event in
+                SuzzmeCard {
+                    Label("WhatsApp", systemImage: "megaphone")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(SuzzmeTheme.textSecondary)
+                    Text(event.title).font(.headline).textSelection(.enabled)
+                    Text(event.sourceUpdatedAt, format: .dateTime.month().day().hour().minute())
+                        .font(.caption)
+                        .foregroundStyle(SuzzmeTheme.textSecondary)
+                    if let date = event.effectiveAt, date > event.sourceUpdatedAt {
+                        Label {
+                            Text(date, format: .dateTime.weekday().month().day().year())
+                        } icon: {
+                            Image(systemName: "calendar")
+                        }
+                        .font(.caption)
+                        .foregroundStyle(SuzzmeTheme.textSecondary)
+                    }
+                    if !event.location.isEmpty {
+                        DisclosureGroup("Review attachment details") {
+                            Text(event.location)
+                                .font(.subheadline)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    announcementActions(for: event)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func announcementActions(for event: InformationEvent) -> some View {
+        let words = Set(event.title.lowercased().split { !$0.isLetter }.map(String.init))
+        let formURL = Self.announcementFormURL(in: event.title)
+        let canRemind = !words.isDisjoint(with: ["deadline", "submit", "submission", "due", "required", "install"])
+        let canReviewCalendar = !words.isDisjoint(with: ["schedule", "timetable", "venue", "rescheduled", "postponed", "exam"])
+        if formURL != nil || canRemind || canReviewCalendar {
+            SuzzmeActionControls {
+                if let url = formURL {
+                    Link("Open form", destination: url)
+                }
+                if canRemind {
+                    Button("Review reminder") {
+                        question = "Help me set a reminder. Ask me for the task and due date before proposing it."
+                        showsCompanion = true
+                    }
+                }
+                if canReviewCalendar {
+                    Button("Review calendar action") {
+                        question = "Help me review a calendar change. Ask me which event and what date and time before proposing it."
+                        showsCompanion = true
+                    }
+                }
+            }
+        }
+    }
+
+    private static func announcementFormURL(in text: String) -> URL? {
+        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
+        return detector.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap(\.url).first {
+            guard let parts = URLComponents(url: $0, resolvingAgainstBaseURL: false),
+                  parts.scheme == "https", parts.user == nil, parts.password == nil, parts.port == nil else { return false }
+            return (parts.host == "forms.gle" && parts.path.count > 1)
+                || (parts.host == "docs.google.com" && parts.path.hasPrefix("/forms/d/"))
+        }
+    }
+    #endif
+
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { _ in
             SuzzmePage(contentWidth: SuzzmeTheme.Layout.workspaceWidth) {
                 companionEntrance
                 daySelector
+                #if os(macOS)
+                if isTodaySelected { announcementSection }
+                #endif
                 Group {
                     if isTodaySelected { dayLayout.transition(.opacity.combined(with: .move(edge: .leading))) }
                     else { savedDayPage.transition(.opacity.combined(with: .move(edge: .trailing))) }
@@ -100,19 +192,43 @@ struct DailyContextView: View {
                 })
             }
         }
-        .sheet(isPresented: $showsCompanion, onDismiss: { startsVoiceFromHome = false }) {
+        #if os(iOS)
+        .suzzmeConversationPresentation(isPresented: $showsCompanion, onDismiss: { startsVoiceFromHome = false }) {
             AskSuzzmeView(initialText: question, startVoiceOnAppear: startsVoiceFromHome)
                 .frame(minWidth: 300, minHeight: 420)
         }
+        #else
+        .suzzmeConversationPresentation(isPresented: $showsCompanion) {
+            AskSuzzmeView(initialText: question)
+                .frame(minWidth: 300, minHeight: 420)
+        }
+        #endif
         .task {
             await environment.refreshSourcePermissions()
             await environment.inspectInformation()
             await environment.loadProactiveState()
+            #if os(macOS)
+            if environment.proactivePreferences.preparedAssistanceEnabled,
+               environment.sourcePermissions[.calendar] == .authorized, environment.preparedCalendar == nil {
+                await environment.prepareProactiveBriefing()
+            }
+            #endif
             await loadSavedBriefings()
             checkedSources = true
         }
         .onChange(of: environment.proactiveSnapshot?.briefing?.id) { _, _ in Task { await loadSavedBriefings() } }
-        .refreshable { await environment.prepareProactiveBriefing(showActivity: true) }
+        #if os(macOS)
+        .task(id: environment.informationEvents.map(\.fingerprint)) {
+            let updated = await environment.recentWhatsAppAnnouncements()
+            if !Task.isCancelled { recentAnnouncements = updated }
+        }
+        #endif
+        .refreshable {
+            await environment.prepareProactiveBriefing(showActivity: true)
+            #if os(macOS)
+            recentAnnouncements = await environment.recentWhatsAppAnnouncements()
+            #endif
+        }
         #if os(iOS)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -182,7 +298,7 @@ struct DailyContextView: View {
                 SuzzmeCard {
                     Text(summary.informationCutoff, format: .dateTime.weekday(.wide).month().day())
                         .font(.subheadline).foregroundStyle(SuzzmeTheme.textSecondary)
-                    Text(summary.narration).fixedSize(horizontal: false, vertical: true)
+                    Text(ProactiveIntelligenceEngine.cleanNarrationForDisplay(summary.narration, limitations: summary.healthLimitations, for: summary.createdAt)).fixedSize(horizontal: false, vertical: true)
                     NavigationLink("View full summary") { SavedBriefingView(briefing: summary) }
                         .buttonStyle(.bordered)
                 }
@@ -205,6 +321,7 @@ struct DailyContextView: View {
                 dayContent
                 summaryColumn
             }
+            .frame(maxWidth: SuzzmeTheme.Layout.readingWidth, alignment: .leading)
         } else {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .top, spacing: SuzzmeTheme.Spacing.extraLarge) {
@@ -217,12 +334,19 @@ struct DailyContextView: View {
                     dayContent
                     summaryColumn
                 }
+                .frame(maxWidth: SuzzmeTheme.Layout.readingWidth, alignment: .leading)
             }
         }
     }
 
     private var dayContent: some View {
         VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.large) {
+            #if os(macOS)
+            if let preparation = environment.preparedCalendar {
+                SuzzmeSectionHeader(title: "Prepared for you")
+                CalendarPreparationView(preparation: preparation)
+            }
+            #endif
             if let today {
                 if hasDayContent, let limitation { sourceLimitation(limitation) }
                 if activeEntries.isEmpty && changes.isEmpty { dayEmptyState }
@@ -235,7 +359,11 @@ struct DailyContextView: View {
                         }
                     }
                 }
+                if let zoomBrief = environment.activeZoomBrief {
+                    ZoomMeetingCard(brief: zoomBrief)
+                }
                 daySection("What matters", entries: matters)
+                learningBuddySection
                 daySection("Unfinished", entries: unfinished)
                 daySection("Changes", entries: changes)
                 daySection("From your sources", entries: activeEntries.filter { $0.kind == .information })
@@ -253,6 +381,19 @@ struct DailyContextView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private var learningBuddySection: some View {
+        if !environment.plannedNextSteps.isEmpty || !environment.learnedInsights.isEmpty {
+            LearningBuddyCard(
+                insights: environment.learnedInsights,
+                plans: environment.plannedNextSteps,
+                onSelectPlan: { plan in
+                    question = plan.suggestedPrompt
+                    showsCompanion = true
+                }
+            )
+        }
     }
 
     private var summaryColumn: some View {
@@ -281,6 +422,7 @@ struct DailyContextView: View {
             }
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
+            #if os(iOS)
             SuzzmeActionControls {
                 Button {
                     question = ""
@@ -296,6 +438,7 @@ struct DailyContextView: View {
                 }
                 .buttonStyle(.plain)
             }
+            #endif
         }
         .padding(.vertical, SuzzmeTheme.Spacing.small)
         .accessibilityElement(children: .contain)
@@ -406,10 +549,12 @@ struct DailyContextView: View {
                 NavigationLink { BriefingView() } label: {
                     HStack { SuzzmeSectionHeader(title: "Daily Summary"); Spacer(); Image(systemName: "arrow.right") }
                 }.buttonStyle(.plain)
-                Text(summary.narration).font(.subheadline).foregroundStyle(SuzzmeTheme.textSecondary)
+                Text(ProactiveIntelligenceEngine.cleanNarrationForDisplay(summary.narration, limitations: summary.healthLimitations, for: summary.createdAt)).font(.subheadline).foregroundStyle(SuzzmeTheme.textSecondary)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 3)
                 Button { Task { await environment.speakCurrentBriefing() } } label: {
-                    if environment.voice.isPreparingSpeech {
+                    if environment.isRefreshingSummaryForPlayback {
+                        Label("Refreshing summary…", systemImage: "arrow.clockwise")
+                    } else if environment.voice.isPreparingSpeech {
                         Label("Preparing voice…", systemImage: "waveform")
                     } else if environment.voice.isSpeaking {
                         Label("Stop reading", systemImage: "stop.fill")
@@ -422,7 +567,12 @@ struct DailyContextView: View {
     }
 
     @ViewBuilder private var helpfulSuggestion: some View {
-        if let opportunity = environment.proactiveSnapshot?.opportunities.first {
+        #if os(macOS)
+        let showsPreparedConflict = environment.preparedCalendar?.conflict != nil
+        #else
+        let showsPreparedConflict = false
+        #endif
+        if let opportunity = environment.proactiveSnapshot?.opportunities.first(where: { !showsPreparedConflict || $0.kind != .conflict }) {
             VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.small) {
                 SuzzmeSectionHeader(title: "Suzzme can help")
                 Text(opportunity.summary).font(.headline)
@@ -486,14 +636,14 @@ private struct SavedBriefingView: View {
                 Text(verified.informationCutoff, format: .dateTime.weekday(.wide).month().day().hour().minute())
                     .foregroundStyle(SuzzmeTheme.textSecondary)
                 SuzzmeCard {
-                    Text(verified.narration).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    Text(ProactiveIntelligenceEngine.cleanNarrationForDisplay(verified.narration, limitations: verified.healthLimitations, for: verified.createdAt)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     Button {
                         Task {
                             guard let current = try? await environment.savedDailyBriefings().first(where: { $0.id == briefing.id }) else {
                                 self.verified = nil
                                 return
                             }
-                            environment.voice.speak(current.narration, preserveFullText: true)
+                            environment.voice.speak(ProactiveIntelligenceEngine.cleanNarrationForDisplay(current.narration, limitations: current.healthLimitations, for: current.createdAt), preserveFullText: true)
                         }
                     } label: { Label("Listen to your summary", systemImage: "speaker.wave.2") }
                     .disabled(!environment.voice.speaksResponses || !environment.voice.canStartSpeech)

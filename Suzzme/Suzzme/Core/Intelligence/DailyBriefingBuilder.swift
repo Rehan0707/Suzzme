@@ -16,7 +16,7 @@ enum DailyBriefingBuilder {
             return due < today
         }.prefix(3)
         let hour = calendar.component(.hour, from: date)
-        let greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening"
+        let greeting = (hour >= 5 && hour < 12) ? "Good morning" : (hour >= 12 && hour < 17) ? "Good afternoon" : "Good evening"
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let attentionCount = Set((important + upcoming + carried).map(\.id)).count
         return DailyBriefing(

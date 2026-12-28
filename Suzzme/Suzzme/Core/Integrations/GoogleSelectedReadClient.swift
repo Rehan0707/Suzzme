@@ -15,14 +15,14 @@ struct GoogleSelectedReadClient: Sendable {
     static let maximumPages = 2
     static let maximumText = 4000
 
-    func read(service: IntegrationID, selection: GoogleResourceSelection, grant: ProviderGoogleGrant, now: Date) async throws -> GoogleSelectedReadResult {
+    func read(service: IntegrationID, selection: GoogleResourceSelection, grant: ProviderGoogleGrant, now: Date, cutoff: Date? = nil, calendar: Calendar = .current) async throws -> GoogleSelectedReadResult {
         guard GoogleSelectionPolicy.validates(selection.resources, service: service) else { throw IntegrationFailure.invalidConfiguration }
         let prefix = GoogleSelectionPolicy.namespace(accountID: grant.accountID, service: service, generation: selection.generation)
         var observations: [InformationObservation] = [], preview: [String] = [], cursor: String?, seen = Set<String>()
         var complete = true
         for page in 0..<Self.maximumPages {
             try Task.checkCancellation()
-            let url = try endpoint(service, resources: selection.resources, now: now, cursor: cursor)
+            let url = try endpoint(service, resources: selection.resources, now: now, cursor: cursor, cutoff: cutoff, calendar: calendar)
             var request = URLRequest(url: url); request.httpMethod = "GET"; request.timeoutInterval = 20
             request.setValue("Bearer " + grant.token, forHTTPHeaderField: "Authorization")
             let response = try await transport.fetch(request)
@@ -80,7 +80,7 @@ struct GoogleSelectedReadClient: Sendable {
         return .init(observations: observations, preview: text.isEmpty ? "No records in the selected resource and checked window." : text, complete: complete)
     }
 
-    func endpoint(_ service: IntegrationID, resources: [String: String], now: Date, cursor: String?) throws -> URL {
+    func endpoint(_ service: IntegrationID, resources: [String: String], now: Date, cursor: String?, cutoff: Date? = nil, calendar: Calendar = .current) throws -> URL {
         func segment(_ key: String) throws -> String {
             guard let value = resources[key], let encoded = value.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else { throw IntegrationFailure.invalidConfiguration }
             return encoded
@@ -90,8 +90,11 @@ struct GoogleSelectedReadClient: Sendable {
         case .googleCalendar:
             host = "www.googleapis.com"; path = "/calendar/v3/calendars/\(try segment("calendar"))/events"
             let formatter = ISO8601DateFormatter()
-            let start = Calendar.current.startOfDay(for: now)
-            guard let end = Calendar.current.date(byAdding: .day, value: 2, to: start) else { throw IntegrationFailure.invalidConfiguration }
+            let today = calendar.startOfDay(for: now)
+            // Early summaries also cover part of yesterday. Keep the full agenda
+            // for today and tomorrow available to explicit schedule questions.
+            let start = min(today, min(cutoff ?? now, now).addingTimeInterval(-InformationSourceID.summaryLookback))
+            guard let end = calendar.date(byAdding: .day, value: 2, to: today) else { throw IntegrationFailure.invalidConfiguration }
             query = [.init(name: "timeMin", value: formatter.string(from: start)), .init(name: "timeMax", value: formatter.string(from: end)), .init(name: "maxResults", value: "30"), .init(name: "singleEvents", value: "true"), .init(name: "showDeleted", value: "true"), .init(name: "orderBy", value: "startTime"), .init(name: "fields", value: "items(id,summary,start,end,status,updated,iCalUID),nextPageToken,timeZone")]
         case .googleDrive:
             host = "www.googleapis.com"; path = "/drive/v3/files/\(try segment("file"))"; query = [.init(name: "fields", value: "id,name,mimeType,modifiedTime,trashed")]
@@ -116,25 +119,36 @@ struct GoogleSelectedReadClient: Sendable {
         guard let id, !id.isEmpty, id.utf8.count <= 256 else { throw IntegrationFailure.invalidConfiguration }
         if service == .googleDrive { guard id == resources["file"] else { throw IntegrationFailure.staleContext } }
         if service == .googleDocs { guard id == resources["document"] else { throw IntegrationFailure.staleContext } }
-        if service == .googleCalendar, row["status"] as? String == "cancelled", row["summary"] == nil {
-            return .init(externalID: prefix + id, title: "Removed selected-calendar event", entities: [service.rawValue], modifiedAt: (row["updated"] as? String).flatMap(Self.timestamp) ?? now, state: .cancelled, kindHint: .cancellation)
-        }
         if service == .googleTasks, row["deleted"] as? Bool == true {
             return .init(externalID: prefix + id, title: "Removed selected-list task", entities: [service.rawValue], modifiedAt: (row["updated"] as? String).flatMap(Self.timestamp) ?? now, state: .absent, kindHint: .cancellation)
         }
-        let title = service == .googleSheets ? "Selected tracker range: " + (resources["range"] ?? "") : (row["summary"] ?? row["title"] ?? row["name"]) as? String
+        var title = service == .googleSheets ? "Selected tracker range: " + (resources["range"] ?? "") : (row["summary"] ?? row["title"] ?? row["name"]) as? String
+        if service == .googleCalendar, title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+            title = "Untitled event"
+        }
         guard let title, !title.isEmpty, title.utf8.count <= 4096 else { throw IntegrationFailure.invalidConfiguration }
         var observation = InformationObservation(externalID: prefix + id, title: String(title.prefix(240)), entities: [service.rawValue], modifiedAt: now, kindHint: .generalUpdate)
         if let raw = (row["updated"] ?? row["modifiedTime"]) as? String {
             guard let date = Self.timestamp(raw) else { throw IntegrationFailure.invalidConfiguration }; observation = .init(externalID: observation.externalID, title: observation.title, entities: observation.entities, modifiedAt: date, kindHint: observation.kindHint)
         }
         if service == .googleCalendar {
-            guard let start = row["start"] as? [String: Any], let end = row["end"] as? [String: Any],
-                  let startDate = Self.eventDate(start), let endDate = Self.eventDate(end), endDate >= startDate else { throw IntegrationFailure.invalidConfiguration }
-            observation.effectiveAt = startDate; observation.effectiveUntil = endDate; observation.isAllDay = start["date"] != nil; observation.kindHint = .eventUpdate
-            if row["status"] as? String == "cancelled" { observation.state = .cancelled }
+            let cancelled = row["status"] as? String == "cancelled"
+            if let start = row["start"] as? [String: Any], let end = row["end"] as? [String: Any] {
+                guard let startDate = Self.eventDate(start), let endDate = Self.eventDate(end),
+                      endDate >= startDate else { throw IntegrationFailure.invalidConfiguration }
+                observation.effectiveAt = startDate
+                observation.effectiveUntil = endDate
+                observation.isAllDay = start["date"] != nil
+            } else if !cancelled {
+                throw IntegrationFailure.invalidConfiguration
+            }
+            observation.kindHint = cancelled ? .cancellation : .eventUpdate
+            if cancelled {
+                observation.state = .cancelled
+                if row["updated"] == nil { observation.entities.append("unknown-change-time") }
+            }
             // Stable provider identity, never a title-only cross-provider match.
-            if let uid = row["iCalUID"] as? String, uid.count <= 55 { observation.entities.append("ical:" + uid) }
+            if let uid = row["iCalUID"] as? String, !uid.isEmpty, uid.count <= 55 { observation.entities.append("ical:" + uid) }
         } else if service == .googleTasks {
             if let due = row["due"] as? String {
                 guard let date = Self.timestamp(due) else { throw IntegrationFailure.invalidConfiguration }

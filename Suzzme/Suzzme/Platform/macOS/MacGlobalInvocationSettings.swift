@@ -7,6 +7,8 @@ import SwiftUI
 struct MacGlobalInvocationSettings: View {
     @Environment(AppEnvironment.self) private var environment
     @Environment(MacGlobalInvocationController.self) private var globalInvocation
+    @AppStorage("suzzme.reply.tone") private var replyTone = "Natural"
+    @AppStorage("suzzme.reply.length") private var replyLength = "Short"
     @State private var screenAllowed = false
     @State private var accessibilityAllowed = false
 
@@ -26,6 +28,10 @@ struct MacGlobalInvocationSettings: View {
                 ? "Press Control + Option to start listening. Pause after speaking to send your words, or press the shortcut again. The answer is read aloud. Escape cancels. Speech stays on this device."
                 : "Hold your selected shortcut to talk to Suzzme. Release to send. Escape cancels. Your words are processed on this device.")
                 .font(.subheadline).foregroundStyle(.secondary)
+            if environment.invocation.keyboardShortcut == .commandPeriod {
+                Text("Other Mac apps still receive Command + Period and may use it to cancel their current action.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Text("On a Mac with a notch, hover over it for Talk and Hold. Click Talk to start; press and hold Hold, then release to send. These mouse controls work even when the global shortcut is off.")
                 .font(.caption).foregroundStyle(.secondary)
             LabeledContent("Global shortcut", value: globalInvocation.shortcutStatus.title)
@@ -89,6 +95,62 @@ struct MacGlobalInvocationSettings: View {
                 Button("Open Accessibility settings") { openPrivacySettings("Privacy_Accessibility") }
             }
             Button("Ask about this screen") { Task { await environment.askAboutCurrentScreen() } }
+        }
+
+        SuzzmeCard {
+            Text("Gestures & Quick Actions").font(.headline)
+
+            VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.xs) {
+                Text("In-Place Quick Proofread").font(.subheadline.weight(.medium))
+                Text("Select text and choose Quick Proofread Selection from the Suzzme menu to correct grammar, typos, and phrasing in place. Preserves original indentation, line breaks, and clipboard.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("Test Proofread Current Selection") {
+                    Task { await QuickProofreadController.shared.triggerProofread() }
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.xs) {
+                Text("Magic Reply (⌘⇧R)").font(.subheadline.weight(.medium))
+                Text("Focus any reply box in Mail, Messages, Slack, WhatsApp, or browsers and press Command-Shift-R (⌘⇧R). Suzzme uses selected text or nearby visible text and relevant connected context. Review the draft before copying or inserting it.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Picker("Tone", selection: $replyTone) {
+                    ForEach(["Natural", "Warm", "Professional", "Direct"], id: \.self) { Text($0) }
+                }
+                Picker("Length", selection: $replyLength) {
+                    ForEach(["Short", "Detailed"], id: \.self) { Text($0) }
+                }
+                if let error = MagicReplyController.shared.lastError {
+                    Label(error, systemImage: "exclamationmark.circle").font(.callout)
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.xs) {
+                Toggle("MacBook Lid Tap Sensor", isOn: Binding(
+                    get: { environment.invocation.lidTapEnabled },
+                    set: { environment.invocation.lidTapEnabled = $0 }
+                ))
+                .disabled(!PhysicalLidTapSensor.shared.isSupported)
+
+                LabeledContent("Motion Telemetry", value: PhysicalLidTapSensor.shared.isSupported ? "Supported" : "Unsupported on this Mac")
+                    .font(.caption)
+
+                Text("Tap the MacBook lid near the camera notch to summon Suzzme. Uses Apple Silicon internal motion and ambient light sensors.")
+                    .font(.caption).foregroundStyle(.secondary)
+
+                HStack {
+                    Button("Simulate Lid Tap") {
+                        PhysicalLidTapSensor.shared.simulateTap()
+                    }
+                    if PhysicalLidTapSensor.shared.detectedTaps > 0 {
+                        Text("\(PhysicalLidTapSensor.shared.detectedTaps) taps detected")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+            }
         }
         .onAppear { refreshPermissions() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refreshPermissions() }

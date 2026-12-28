@@ -27,6 +27,7 @@ enum SuzzmeAppearance: String, CaseIterable, Identifiable {
 enum SuzzmeTheme {
     static let backgroundPrimary = Color("Canvas")
     static let backgroundSecondary = Color("Surface")
+    static let sidebar = Color("Sidebar")
     static let surface = Color("Surface")
     static let surfaceElevated = Color("Canvas")
     static let textPrimary = Color.primary
@@ -52,6 +53,13 @@ enum SuzzmeTheme {
     static let lilac = Color(red: 203 / 255, green: 195 / 255, blue: 227 / 255)
     @MainActor static var wash: Color { intelligenceSurface }
 
+    enum Typography {
+        static let display = Font.largeTitle.weight(.medium)
+        static let title = Font.title2.weight(.medium)
+        static let metadata = Font.caption.monospaced().weight(.medium)
+        static let metadataTracking: CGFloat = 1
+    }
+
     enum Spacing {
         static let xxs: CGFloat = 4
         static let xs: CGFloat = 8
@@ -64,7 +72,7 @@ enum SuzzmeTheme {
 
     enum Radius {
         static let control: CGFloat = 12
-        static let card: CGFloat = 18
+        static let card: CGFloat = 16
         static let largeSurface: CGFloat = 24
         static let hero: CGFloat = 32
     }
@@ -93,7 +101,7 @@ enum SuzzmeTheme {
     }
 
     enum Motion {
-        static let quick = 0.18
+        static let quick = 0.15
         static let standard = 0.28
         static let calm = 0.45
         static let presenceGlow = 0.12
@@ -103,7 +111,7 @@ enum SuzzmeTheme {
 
         /// Immediate control feedback; native keyboard actions stay instantaneous.
         static func feedback(reduceMotion: Bool) -> Animation? {
-            reduceMotion ? nil : .easeOut(duration: quick)
+            reduceMotion ? nil : .timingCurve(0.23, 1, 0.32, 1, duration: quick)
         }
 
         static func disclosure(reduceMotion: Bool) -> Animation? {
@@ -113,6 +121,14 @@ enum SuzzmeTheme {
         /// Finite changes between readable interface states.
         static func transition(reduceMotion: Bool) -> Animation {
             reduceMotion ? .easeOut(duration: presenceGlow) : .smooth(duration: standard, extraBounce: 0)
+        }
+
+        static func reveal(reduceMotion: Bool) -> AnyTransition {
+            guard !reduceMotion else { return .opacity }
+            return .asymmetric(
+                insertion: .opacity.combined(with: .offset(y: Spacing.xs)),
+                removal: .opacity
+            )
         }
 
         static func presence(reduceMotion: Bool) -> Animation {
@@ -125,14 +141,6 @@ enum SuzzmeTheme {
     static let compactCornerRadius = Radius.control
     static let spacing = Spacing.large
     static let hairline: CGFloat = 1
-
-    @MainActor static var launchGradient: LinearGradient {
-        LinearGradient(
-            colors: [backgroundPrimary, intelligenceSurface.opacity(0.72), backgroundPrimary],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-    }
 
     static var pageBackground: Color { backgroundPrimary }
 

@@ -15,12 +15,12 @@ final class MacGlobalInvocationController {
     private let cursorCompanion: MacCursorCompanion
     private var running = false
     private var observationGeneration = UUID()
-    private var heldToken: UUID?
+    private enum HoldInput { case keyboard, notch }
+    private var heldVoice: (token: UUID, input: HoldInput)?
     private var interactionToken: UUID?
     private var startTask: Task<Void, Never>?
     private var finalTranscriptTask: Task<Void, Never>?
     private var briefingTask: Task<Void, Never>?
-    private var focusTimerTask: Task<Void, Never>?
     private var lastFinalizedSessionID: UUID?
     private var lastBriefingRevision: UUID?
     private var configuredShortcut: SuzzmeKeyboardShortcut?
@@ -39,6 +39,17 @@ final class MacGlobalInvocationController {
         self.cursorCompanion = MacCursorCompanion(environment: environment, guidance: guidance)
         guidance.onDismiss = { [weak self] presentation, reason in
             self?.cursorCompanion.endGuidance(presentation, reason: reason)
+        }
+        MacGuidanceOverlay.flightFlightHandler = { target, label, screen, duration, allowsMotion in
+            MacMascotFlightOverlay.shared.fly(to: target, label: label, on: screen, duration: duration, allowsMotion: allowsMotion)
+        }
+        MacGuidanceOverlay.flightDismissHandler = { reason, allowsMotion in
+            MacMascotFlightOverlay.shared.dismiss(reason: reason, allowsMotion: allowsMotion)
+        }
+        MacInvocationShortcutMonitor.onMagicReplyTrigger = {
+            Task { @MainActor in
+                await MagicReplyController.shared.triggerMagicReply()
+            }
         }
         start()
     }
@@ -70,8 +81,9 @@ final class MacGlobalInvocationController {
         Task { await ownedEnvironment.dismissInteraction(requestID) }
         browserDiscovery.stop()
         monitor.stop()
+        PhysicalLidTapSensor.shared.stop()
         removeNotchReleaseMonitors()
-        heldToken = nil
+        heldVoice = nil
         interactionToken = nil
         startTask?.cancel()
         startTask = nil
@@ -81,8 +93,6 @@ final class MacGlobalInvocationController {
         finalTranscriptTask = nil
         briefingTask?.cancel()
         briefingTask = nil
-        focusTimerTask?.cancel()
-        focusTimerTask = nil
         panel.dismiss()
         for observer in appObservers { NotificationCenter.default.removeObserver(observer) }
         for observer in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
@@ -104,7 +114,9 @@ final class MacGlobalInvocationController {
     func handleOpenURL(_ url: URL) {
         if url.scheme?.lowercased() == "suzzme", ["browser", "integrations"].contains(url.host?.lowercased() ?? "") {
             environment.integrations.receiveBrowserURL(url)
-        } else { environment.handleGmailSignInURL(url) }
+        } else {
+            environment.handleGmailSignInURL(url)
+        }
     }
 
     func configureBrowserSetupNavigation(_ openSettings: @escaping @MainActor () -> Void) {
@@ -126,7 +138,7 @@ final class MacGlobalInvocationController {
               environment.presentedResponse == nil, environment.presentedAction == nil,
               environment.screenConsentRequestID == nil, !environment.invocation.isActive,
               environment.proactivePresenceSignal != .timeCritical,
-              heldToken == nil, startTask == nil,
+              heldVoice == nil, startTask == nil,
               !environment.voice.isListening, !environment.voice.isFinalizing,
               !environment.voice.isSpeaking, !environment.voice.isPreparingSpeech,
               environment.integrations.browserHandoff.request?.isCurrent() != true else { return nil }
@@ -135,19 +147,6 @@ final class MacGlobalInvocationController {
             currentSummaryID: summary?.deliveryState == .ready ? summary?.id : nil,
             hasCompletionNotice: environment.scheduledBriefingNoticeID != nil
         )
-    }
-
-    private func focusActivityForPresentation() -> MacFocusActivity? {
-        guard running,
-              environment.presenceState == .idle, environment.currentInteractionID == nil,
-              environment.presentedResponse == nil, environment.presentedAction == nil,
-              environment.screenConsentRequestID == nil, !environment.invocation.isActive,
-              environment.proactivePresenceSignal != .timeCritical,
-              heldToken == nil, startTask == nil,
-              !environment.voice.isListening, !environment.voice.isFinalizing,
-              !environment.voice.isSpeaking, !environment.voice.isPreparingSpeech,
-              environment.integrations.browserHandoff.request?.isCurrent() != true else { return nil }
-        return environment.activeFocusActivity
     }
 
     private func presentBrowserSetupIfNeeded() {
@@ -164,26 +163,12 @@ final class MacGlobalInvocationController {
         let generation = observationGeneration
         withObservationTracking {
             configureShortcut()
+            updateLidTapSensor()
             environment.retireFailedVoiceInvocationIfNeeded()
             updatePanel()
             updateGuidance()
             cursorCompanion.update()
             guidance.setCompanionPresent(cursorCompanion.isPointing)
-            if environment.activeFocusActivity != nil {
-                if focusTimerTask == nil {
-                    focusTimerTask = Task { @MainActor [weak self] in
-                        while !Task.isCancelled {
-                            try? await Task.sleep(for: .seconds(1))
-                            guard let self, self.running, self.environment.activeFocusActivity != nil else { break }
-                            self.updatePanel()
-                        }
-                        self?.focusTimerTask = nil
-                    }
-                }
-            } else {
-                focusTimerTask?.cancel()
-                focusTimerTask = nil
-            }
             if let sessionID = environment.voice.finalizedSessionID,
                environment.voice.finalTranscript != nil, lastFinalizedSessionID != sessionID {
                 lastFinalizedSessionID = sessionID
@@ -227,63 +212,84 @@ final class MacGlobalInvocationController {
             invoke: { [weak self] in self?.press() },
             release: { [weak self] in
                 guard let self, self.environment.invocation.keyboardShortcut != .controlOption else { return }
-                self.release()
+                self.release(from: .keyboard)
             },
             cancel: { [weak self] in self?.cancel() }
         )
     }
 
+    private func updateLidTapSensor() {
+        guard running else { return }
+        if environment.invocation.lidTapEnabled && PhysicalLidTapSensor.shared.isSupported {
+            PhysicalLidTapSensor.shared.start { [weak self] in
+                self?.handleLidTap()
+            }
+        } else {
+            PhysicalLidTapSensor.shared.stop()
+        }
+    }
+
+    private func handleLidTap() {
+        guard running, environment.invocation.lidTapEnabled else { return }
+        if environment.presenceState != .idle {
+            cancel()
+        } else {
+            Task { @MainActor [weak self] in
+                await self?.environment.invokeTransientVoice()
+            }
+        }
+    }
+
     private var hasTransientInteraction: Bool {
-        heldToken != nil || environment.presenceState != .idle || environment.invocation.isActive
+        heldVoice != nil || environment.presenceState != .idle || environment.invocation.isActive
     }
 
     private func press() {
         guard running else { return }
         if environment.invocation.keyboardShortcut == .controlOption {
-            toggleControlOptionVoice()
+            toggleTapToTalkVoice()
             return
         }
-        beginHeldVoice()
+        beginHeldVoice(from: .keyboard)
     }
 
     private func beginNotchPushToTalk() {
         guard running, !hasTransientInteraction else { return }
-        installNotchReleaseMonitors()
-        beginHeldVoice()
+        beginHeldVoice(from: .notch)
     }
 
     private func endNotchPushToTalk() {
-        removeNotchReleaseMonitors()
-        release()
+        release(from: .notch)
     }
 
-    private func beginHeldVoice() {
-        guard running, heldToken == nil else { return }
+    private func beginHeldVoice(from input: HoldInput) {
+        guard running, heldVoice == nil else { return }
         environment.integrations.clearBrowserHandoff()
         // A fresh keyboard or notch press retires the previous visual target immediately;
         // model and capture cancellation may finish asynchronously afterward.
         guidance.dismiss()
         let token = UUID()
         let generation = observationGeneration
-        heldToken = token
+        heldVoice = (token, input)
+        if input == .notch { installNotchReleaseMonitors(for: token) }
         interactionToken = token
         startTask?.cancel()
         finalTranscriptTask?.cancel()
         finalTranscriptTask = nil
         startTask = Task { @MainActor [weak self] in
             guard let self, self.running, self.observationGeneration == generation,
-                  self.heldToken == token, !Task.isCancelled else { return }
+                  self.heldVoice?.token == token, !Task.isCancelled else { return }
+            defer {
+                if self.interactionToken == token { self.startTask = nil }
+            }
             await self.environment.beginGlobalPushToTalk(token: token)
-            guard !Task.isCancelled, self.running, self.observationGeneration == generation,
-                  self.interactionToken == token else { return }
-            // Release can occur while a microphone permission sheet suspends start.
-            if self.heldToken != token { await self.environment.endGlobalPushToTalk(token: token) }
         }
     }
 
-    /// Control + Option is a tap-to-start shortcut. Releasing either key must
-    /// not end capture; the user finishes from the visible Done control.
-    private func toggleControlOptionVoice() {
+    /// The notch and Control + Option share one tap-to-talk entry point.
+    /// A pause or a second activation completes the capture.
+    private func toggleTapToTalkVoice() {
+        guard heldVoice == nil else { return }
         if environment.voice.isListening,
            environment.currentInteractionID == environment.voice.sessionID {
             environment.voice.stop()
@@ -302,23 +308,19 @@ final class MacGlobalInvocationController {
         startTask = Task { @MainActor [weak self] in
             guard let self, self.running, self.observationGeneration == generation,
                   self.interactionToken == token, !Task.isCancelled else { return }
+            defer {
+                if self.interactionToken == token { self.startTask = nil }
+            }
             await self.environment.invokeTransientVoice()
-            guard self.running, self.observationGeneration == generation,
-                  self.interactionToken == token else { return }
-            self.startTask = nil
         }
     }
 
-    private func release() {
+    private func release(from input: HoldInput, token expectedToken: UUID? = nil) {
+        guard running, let hold = heldVoice, hold.input == input,
+              expectedToken == nil || expectedToken == hold.token else { return }
         removeNotchReleaseMonitors()
-        guard running, let token = heldToken else { return }
-        heldToken = nil
-        let generation = observationGeneration
-        Task { @MainActor [weak self] in
-            guard let self, self.running, self.observationGeneration == generation,
-                  self.interactionToken == token else { return }
-            await self.environment.endGlobalPushToTalk(token: token)
-        }
+        heldVoice = nil
+        environment.endGlobalPushToTalk(token: hold.token)
     }
 
     private func cancel() {
@@ -326,7 +328,7 @@ final class MacGlobalInvocationController {
         environment.integrations.clearBrowserHandoff()
         guidance.dismiss()
         cursorCompanion.dismiss()
-        heldToken = nil
+        heldVoice = nil
         interactionToken = nil
         startTask?.cancel()
         startTask = nil
@@ -340,20 +342,43 @@ final class MacGlobalInvocationController {
         }
     }
 
-    private func installNotchReleaseMonitors() {
+    private func installNotchReleaseMonitors(for token: UUID) {
         guard notchReleaseMonitors.isEmpty else { return }
         if let monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp, handler: { [weak self] event in
-            MainActor.assumeIsolated { self?.endNotchPushToTalk() }
+            MainActor.assumeIsolated { self?.release(from: .notch, token: token) }
             return event
         }) { notchReleaseMonitors.append(monitor) }
         if let monitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp, handler: { [weak self] _ in
-            Task { @MainActor [weak self] in self?.endNotchPushToTalk() }
+            Task { @MainActor [weak self] in self?.release(from: .notch, token: token) }
         }) { notchReleaseMonitors.append(monitor) }
     }
 
     private func removeNotchReleaseMonitors() {
         for monitor in notchReleaseMonitors { NSEvent.removeMonitor(monitor) }
         notchReleaseMonitors.removeAll()
+    }
+
+    private func askFromNotch(_ text: String) -> Bool {
+        guard running, !text.isEmpty, startTask == nil, heldVoice == nil,
+              environment.presenceState == .idle, environment.presentedAction == nil,
+              environment.screenConsentRequestID == nil, !environment.voice.isListening,
+              !environment.voice.isFinalizing else { return false }
+        let token = UUID()
+        let generation = observationGeneration
+        interactionToken = token
+        startTask = Task { @MainActor [weak self] in
+            guard let self, self.running, self.observationGeneration == generation,
+                  self.interactionToken == token, !Task.isCancelled else { return }
+            defer {
+                if self.interactionToken == token { self.startTask = nil }
+            }
+            do {
+                _ = try await self.environment.askSuzzme(text, requestID: token, conversationID: token)
+            } catch {
+                // The shared request pipeline presents errors and owns cancellation.
+            }
+        }
+        return true
     }
 
     private func updatePanel() {
@@ -381,20 +406,24 @@ final class MacGlobalInvocationController {
                 confirmationLabel: "Allow once", isDestructive: false)
         }
         let backgroundActivity = backgroundActivityForPresentation()
-        let focusActivity = focusActivityForPresentation()
-        let primaryObjective = environment.presenceState == .idle && focusActivity == nil ? environment.currentPrimaryObjective : nil
+        let isHeldVoice = heldVoice.map { $0.token == environment.currentInteractionID } == true
+        let response = environment.presentedResponse ?? (environment.presenceState == .error ? environment.assistant.message : nil)
+        let isPreparationStatus = isHeldVoice && environment.presenceState == .understanding && response == environment.assistant.message
         panel.update(
             state: environment.presenceState,
             theme: environment.invocation.presenceTheme,
             animation: environment.invocation.presenceAnimation,
-            signal: environment.proactivePresenceSignal,
+            signal: environment.presentedResponse == nil && environment.currentInteractionID == nil && environment.presenceState == .idle
+                ? environment.proactivePresenceSignal : .none,
             review: review,
             connectionRequest: browserRequest,
-            response: browserRequest == nil ? environment.presentedResponse ?? (environment.presenceState == .error ? environment.assistant.message : nil) : nil,
+            response: browserRequest == nil && !isPreparationStatus ? response : nil,
             audioLevel: environment.voice.audioLevel,
+            transcript: environment.voice.partialTranscript,
             speechProgress: environment.voice.speechProgress,
+            isPushToTalk: isHeldVoice,
             interactionID: browserRequest?.id ?? environment.currentInteractionID
-                ?? (backgroundActivity == nil && focusActivity == nil ? scheduledNotice : nil),
+                ?? (backgroundActivity == nil ? scheduledNotice : nil),
             contextLabels: environment.presentedScreenMetadata.map { metadata in
                 guard let requestID = environment.currentInteractionID,
                       metadata.isCurrent(requestID: requestID) else { return [] }
@@ -402,8 +431,6 @@ final class MacGlobalInvocationController {
                 return appName.map { [$0, "Screen"] } ?? ["Screen"]
             } ?? [],
             backgroundActivity: backgroundActivity,
-            focusActivity: focusActivity,
-            primaryObjective: primaryObjective,
             onConfirmation: { [weak self] confirmed in
                 guard let self, self.running else { return }
                 let generation = self.observationGeneration
@@ -450,48 +477,16 @@ final class MacGlobalInvocationController {
                 self.panel.hideCurrentPresentation()
                 self.openBackgroundDestination?(.briefing)
             },
-            onFocusExtend: { [weak self] in
-                guard let self, self.running else { return }
-                self.environment.extendFocusSession(minutes: 5)
-                self.updatePanel()
-            },
-            onFocusStop: { [weak self] in
-                guard let self, self.running else { return }
-                self.environment.stopFocusSession()
-                self.updatePanel()
-            },
-            onOpenFocusPlan: { [weak self] in
-                guard let self, self.running else { return }
-                self.openBackgroundDestination?(.briefing)
-                self.updatePanel()
-            },
-            onStartFocusObjective: { [weak self] objective in
-                guard let self, self.running else { return }
-                self.environment.startFocusSession(for: objective)
-                self.updatePanel()
-            },
             onPlayBriefing: { [weak self] in
                 guard let self, self.running else { return }
                 self.environment.playBriefingFromNotch()
                 self.updatePanel()
             },
-            onFocusTogglePause: { [weak self] in
-                guard let self, self.running else { return }
-                self.environment.togglePauseFocusSession()
-                self.updatePanel()
-            },
+            onAsk: { [weak self] in self?.askFromNotch($0) ?? false },
             onCancel: { [weak self] in self?.monitor.resetPressedState(); self?.cancel() },
-            onFinish: { [weak self] in
-                guard let self, self.running, self.environment.voice.isListening else { return }
-                self.environment.voice.stop()
-            },
             onInvoke: { [weak self] in
                 guard let self, self.running, browserRequest == nil else { return }
-                let generation = self.observationGeneration
-                Task {
-                    guard self.running, self.observationGeneration == generation else { return }
-                    await self.environment.invokeTransientVoice()
-                }
+                self.toggleTapToTalkVoice()
             },
             onPushToTalkPress: { [weak self] in self?.beginNotchPushToTalk() },
             onPushToTalkRelease: { [weak self] in self?.endNotchPushToTalk() }

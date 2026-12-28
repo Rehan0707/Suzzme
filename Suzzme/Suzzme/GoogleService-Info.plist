@@ -4,7 +4,9 @@
 <dict>
 	<key>CLIENT_ID</key>
 	<string>230244731392-klate3i7rdhudndkp5vpg668k1pevk7r.apps.googleusercontent.com</string>
-	<key>REVERSED_CLINT_ID</key>
+	<key>SERVER_CLIENT_ID</key>
+	<string>230244731392-5ruusgtvrd5alenhr557s7gisihqiugr.apps.googleusercontent.com</string>
+	<key>REVERSED_CLIENT_ID</key>
 	<string>com.googleusercontent.apps.230244731392-klate3i7rdhudndkp5vpg668k1pevk7r</string>
 	<key>API_KEY</key>
 	<string>AIzaSyBlq52May1cUfCiqOk2D3jtyn2sF2_RhqA</string>

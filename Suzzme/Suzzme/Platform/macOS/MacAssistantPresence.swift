@@ -117,10 +117,20 @@ final class MacAssistantPanelController {
     private var panel: MacAssistantPanel?
     private var autoHideTask: Task<Void, Never>?
     private var collapseTask: Task<Void, Never>?
+    private var resizing: (id: UUID, target: NSRect)?
     private var mouseMonitors: [Any] = []
     private var notchEntryRect: NSRect = .null
     private var pointerWasInNotch = false
     private var pointerHovering = false
+    private var editingQuestion = false
+    private var currentAsk: ((String) -> Bool)?
+    private var hiddenAnswer: (id: UUID?, text: String)?
+    private var canOpenLauncher: Bool {
+        currentState == .idle && currentReview == nil && currentConnectionRequest == nil
+            && visibleFocusActivity == nil
+            && (currentResponse == nil || (hiddenAnswer?.id == currentInteractionID && hiddenAnswer?.text == currentResponse))
+            && (visibleBackgroundActivity == nil || suppressedBackgroundActivity == visibleBackgroundActivity)
+    }
     private var isFocusExpanded = false
     private struct PresentationIdentity: Equatable {
         let state: SuzzmeAssistantState
@@ -153,11 +163,14 @@ final class MacAssistantPanelController {
     private var currentInvoke: (() -> Void)?
     private var currentPushToTalkPress: (() -> Void)?
     private var currentPushToTalkRelease: (() -> Void)?
-    private var currentFinish: (() -> Void)?
     private var currentResponse: String?
     private var currentContextLabels: [String] = []
+    private var currentTranscript = ""
+    private var renderedTranscript = ""
     private var currentAudioLevel: Double = 0
     private var renderedAudioLevel: Double = 0
+    private var currentPushToTalk = false
+    private var renderedPushToTalk = false
     private var currentSpeechProgress: Double = 0
     private var renderedSpeechProgress: Double = 0
     private var currentInteractionID: UUID?
@@ -183,12 +196,14 @@ final class MacAssistantPanelController {
         self.observesPointer = observesPointer
     }
 
-    func update(state: SuzzmeAssistantState, theme: SuzzmePresenceTheme, animation: SuzzmePresenceAnimation, signal: SuzzmeProactivePresenceSignal = .none, review: SuzzmePresenceReview? = nil, connectionRequest: MacGitHubConnectionRequest? = nil, response: String? = nil, audioLevel: Double = 0, speechProgress: Double = 0, interactionID: UUID? = nil, contextLabels: [String] = [], backgroundActivity: ScheduledBriefingActivity? = nil, focusActivity: MacFocusActivity? = nil, primaryObjective: DailyFocusObjective? = nil, onConfirmation: ((Bool) -> Void)? = nil, onConnectionDecision: ((MacGitHubConnectionDecision) -> Void)? = nil, onBackgroundStop: ((UUID) -> Void)? = nil, onOpenBackgroundTasks: (() -> Void)? = nil, onOpenDailySummary: (() -> Void)? = nil, onFocusExtend: (() -> Void)? = nil, onFocusStop: (() -> Void)? = nil, onOpenFocusPlan: (() -> Void)? = nil, onStartFocusObjective: ((DailyFocusObjective) -> Void)? = nil, onPlayBriefing: (() -> Void)? = nil, onFocusTogglePause: (() -> Void)? = nil, onCancel: @escaping () -> Void, onFinish: @escaping () -> Void = {}, onInvoke: @escaping () -> Void, onPushToTalkPress: (() -> Void)? = nil, onPushToTalkRelease: (() -> Void)? = nil) {
+    func update(state: SuzzmeAssistantState, theme: SuzzmePresenceTheme, animation: SuzzmePresenceAnimation, signal: SuzzmeProactivePresenceSignal = .none, review: SuzzmePresenceReview? = nil, connectionRequest: MacGitHubConnectionRequest? = nil, response: String? = nil, audioLevel: Double = 0, transcript: String = "", speechProgress: Double = 0, isPushToTalk: Bool = false, interactionID: UUID? = nil, contextLabels: [String] = [], backgroundActivity: ScheduledBriefingActivity? = nil, focusActivity: MacFocusActivity? = nil, primaryObjective: DailyFocusObjective? = nil, onConfirmation: ((Bool) -> Void)? = nil, onConnectionDecision: ((MacGitHubConnectionDecision) -> Void)? = nil, onBackgroundStop: ((UUID) -> Void)? = nil, onOpenBackgroundTasks: (() -> Void)? = nil, onOpenDailySummary: (() -> Void)? = nil, onFocusExtend: (() -> Void)? = nil, onFocusStop: (() -> Void)? = nil, onOpenFocusPlan: (() -> Void)? = nil, onStartFocusObjective: ((DailyFocusObjective) -> Void)? = nil, onPlayBriefing: (() -> Void)? = nil, onFocusTogglePause: (() -> Void)? = nil, onAsk: ((String) -> Bool)? = nil, onCancel: @escaping () -> Void, onInvoke: @escaping () -> Void, onPushToTalkPress: (() -> Void)? = nil, onPushToTalkRelease: (() -> Void)? = nil) {
         // Completion can return the core to idle before the UI reading deadline.
         // Keep only the current environment-owned answer through that deadline.
         currentResponse = [.idle, .understanding, .speaking, .success, .error].contains(state) ? response : nil
+        currentTranscript = state == .listening ? String(transcript.suffix(500)) : ""
         currentAudioLevel = state == .listening && audioLevel.isFinite ? min(max(audioLevel, 0), 1) : 0
         currentSpeechProgress = state == .speaking && speechProgress.isFinite ? min(max(speechProgress, 0), 1) : 0
+        currentPushToTalk = isPushToTalk && (state == .listening || state == .understanding)
         currentInteractionID = interactionID
         currentContextLabels = Array(contextLabels.prefix(2)).map { String($0.prefix(40)) }
         currentState = state
@@ -197,9 +212,10 @@ final class MacAssistantPanelController {
         currentSignal = signal
         currentCancel = onCancel
         currentInvoke = onInvoke
+        currentAsk = onAsk
+        if currentResponse == nil || hiddenAnswer?.id != interactionID { hiddenAnswer = nil }
         currentPushToTalkPress = onPushToTalkPress
         currentPushToTalkRelease = onPushToTalkRelease
-        currentFinish = onFinish
         currentReview = state == .awaitingConfirmation ? review : nil
         currentConnectionRequest = connectionRequest
         currentConnectionDecision = connectionRequest == nil ? nil : onConnectionDecision
@@ -216,9 +232,9 @@ final class MacAssistantPanelController {
         currentStartFocusObjective = onStartFocusObjective
         currentPlayBriefing = onPlayBriefing
         currentFocusTogglePause = onFocusTogglePause
-        if state != .idle || signal != .none || currentResponse != nil
-            || currentReview != nil || connectionRequest != nil || (backgroundActivity != nil && focusActivity == nil) {
-            pointerHovering = false
+        if !canOpenLauncher {
+            editingQuestion = false
+            if visibleFocusActivity == nil { pointerHovering = false }
         }
         if focusActivity == nil {
             isFocusExpanded = false
@@ -229,6 +245,7 @@ final class MacAssistantPanelController {
     func dismiss() {
         collapseTask?.cancel()
         collapseTask = nil
+        resizing = nil
         removeMouseMonitors()
         autoHideTask?.cancel()
         autoHideTask = nil
@@ -240,9 +257,11 @@ final class MacAssistantPanelController {
         suppressedBackgroundActivity = nil
         currentCancel = nil
         currentInvoke = nil
+        currentAsk = nil
+        editingQuestion = false
+        hiddenAnswer = nil
         currentPushToTalkPress = nil
         currentPushToTalkRelease = nil
-        currentFinish = nil
         currentReview = nil
         currentConnectionRequest = nil
         currentConnectionDecision = nil
@@ -288,11 +307,16 @@ final class MacAssistantPanelController {
         autoHideTask?.cancel()
         autoHideTask = nil
         guard let renderedIdentity else { return }
+        editingQuestion = false
+        if let answer = renderedIdentity.response {
+            hiddenAnswer = (renderedIdentity.interactionID, answer)
+        }
         suppressedIdentity = renderedIdentity
         if let activity = renderedIdentity.backgroundActivity {
             suppressedBackgroundActivity = activity
         }
         guard collapseTask == nil, let panel else { return }
+        resizing = nil
         panel.ignoresMouseEvents = true
         guard panel.isVisible, currentAnimation != .minimal,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
@@ -334,15 +358,13 @@ final class MacAssistantPanelController {
         let isInsidePanel = panel.map {
             MacPresencePointerRegion.contains(point, in: $0.frame.insetBy(dx: -4, dy: -4))
         } == true
-        let quietIdle = currentState == .idle && currentSignal == .none
-            && currentResponse == nil && currentReview == nil
-            && currentConnectionRequest == nil && visibleBackgroundActivity == nil && visibleFocusActivity == nil
         let shouldHover: Bool
         if visibleFocusActivity != nil {
             shouldHover = (!notchEntryRect.isNull && isInside) || isInsidePanel
-        } else if quietIdle && !notchEntryRect.isNull {
-            let staysInExpandedSurface = pointerHovering && isInsidePanel
-            shouldHover = isInside || staysInExpandedSurface
+        } else if canOpenLauncher && !notchEntryRect.isNull {
+            let overControl = isInsidePanel && (pointerHovering ||
+                (panel?.isVisible == true && suppressedIdentity == nil && renderedIdentity?.signal == SuzzmeProactivePresenceSignal.none))
+            shouldHover = editingQuestion || isInside || overControl
         } else {
             shouldHover = false
         }
@@ -358,7 +380,8 @@ final class MacAssistantPanelController {
               Self.autoHideDelay(for: currentState, signal: currentSignal, backgroundActivity: visibleBackgroundActivity, focusActivity: visibleFocusActivity) != nil,
               suppressedIdentity != nil || (visibleBackgroundActivity != nil && suppressedBackgroundActivity == visibleBackgroundActivity) else { return }
         suppressedIdentity = nil
-        suppressedBackgroundActivity = nil
+        // Reopening the launcher must not revive a hidden receipt.
+        if !canOpenLauncher { suppressedBackgroundActivity = nil }
         renderedIdentity = nil
         refreshPresentation()
     }
@@ -402,7 +425,11 @@ final class MacAssistantPanelController {
 
     private func refreshPresentation() {
         let presentation = SuzzmeAssistantPresentation.make(for: currentState)
-        let backgroundActivity = visibleBackgroundActivity
+        // Reveal controls without replaying a dismissed answer or receipt.
+        let launcher = canOpenLauncher && pointerHovering
+        let backgroundActivity = launcher ? nil : visibleBackgroundActivity
+        let currentResponse = launcher ? nil : self.currentResponse
+        let currentSignal: SuzzmeProactivePresenceSignal = launcher ? .none : self.currentSignal
         let focusActivity = visibleFocusActivity
         guard currentCancel != nil, currentInvoke != nil else {
             dismiss()
@@ -466,18 +493,23 @@ final class MacAssistantPanelController {
         self.panel = panel
         panel.onEscape = { [weak self] in self?.escapeCurrentPresentation() }
         panel.setAccessibilityLabel(
-            focusActivity.map { "Suzzme Focus Session. \($0.title). \($0.remainingDescription)" }
+            launcher ? "Ask Suzzme" : focusActivity.map { "Suzzme Focus Session. \($0.title). \($0.remainingDescription)" }
             ?? backgroundActivity.map { "Suzzme. Daily Summary. \($0.title)" }
-            ?? "Suzzme. \(presentation.title)"
+            ?? (currentPushToTalk && currentState == .understanding
+                ? "Suzzme. Getting ready to listen…" : "Suzzme. \(presentation.title)")
         )
         panel.level = hasNotch ? .statusBar : .floating
+        // A click in the launcher may start editing. Hovering only orders
+        // the nonactivating panel forward and never requests key status.
+        panel.becomesKeyOnlyIfNeeded = !launcher
         let identity = PresentationIdentity(state: currentState, theme: currentTheme, animation: currentAnimation, signal: currentSignal, hasNotch: hasNotch, notchWidth: notchWidth, notchHeight: notchHeight, review: currentReview, connectionRequest: currentConnectionRequest, response: currentResponse, contextLabels: backgroundActivity == nil && focusActivity == nil ? currentContextLabels : [], interactionID: currentInteractionID, backgroundActivity: backgroundActivity, focusActivity: focusActivity, primaryObjective: primaryObjective, isHovered: isHovered)
         let retainsDismissedAnswer = currentState == .idle && currentResponse != nil
             && suppressedIdentity?.response == currentResponse
             && suppressedIdentity?.signal == currentSignal
             && (currentInteractionID == nil || suppressedIdentity?.interactionID == currentInteractionID)
         let retainsDismissedBackground = backgroundActivity != nil && suppressedBackgroundActivity == backgroundActivity
-        if suppressedIdentity == identity || retainsDismissedAnswer || retainsDismissedBackground {
+        let hiddenIdleAnswer = currentState == .idle && currentResponse != nil && canOpenLauncher
+        if suppressedIdentity == identity || retainsDismissedAnswer || retainsDismissedBackground || hiddenIdleAnswer {
             // Returning to idle is the end of the same interaction, not new
             // activity. Never resurrect an answer the user already dismissed.
             if collapseTask == nil {
@@ -486,19 +518,19 @@ final class MacAssistantPanelController {
             }
             return
         }
+        let interruptedCollapse = collapseTask != nil
         collapseTask?.cancel()
         collapseTask = nil
-        panel.alphaValue = 1
         suppressedIdentity = nil
         let identityChanged = renderedIdentity != identity
-        if panel.contentView == nil || identityChanged || renderedAudioLevel != currentAudioLevel || renderedSpeechProgress != currentSpeechProgress {
+        if panel.contentView == nil || identityChanged || renderedAudioLevel != currentAudioLevel || renderedSpeechProgress != currentSpeechProgress || renderedPushToTalk != currentPushToTalk || renderedTranscript != currentTranscript {
             if identityChanged {
                 autoHideTask?.cancel()
                 autoHideTask = nil
             }
             let surface = MacAssistantNotchSurface(
                 state: currentState, theme: currentTheme, animation: currentAnimation,
-                signal: currentSignal, hasNotch: hasNotch, notchWidth: notchWidth, notchHeight: notchHeight, isHovered: isHovered, review: currentReview, connectionRequest: currentConnectionRequest, response: currentResponse, audioLevel: currentAudioLevel, speechProgress: currentSpeechProgress, contextLabels: identity.contextLabels,
+                signal: currentSignal, hasNotch: hasNotch, notchWidth: notchWidth, notchHeight: notchHeight, isHovered: isHovered, review: currentReview, connectionRequest: currentConnectionRequest, response: currentResponse, audioLevel: currentAudioLevel, transcript: currentTranscript, speechProgress: currentSpeechProgress, isPushToTalk: currentPushToTalk, contextLabels: identity.contextLabels,
                 backgroundActivity: backgroundActivity,
                 focusActivity: focusActivity,
                 primaryObjective: identity.primaryObjective,
@@ -514,7 +546,7 @@ final class MacAssistantPanelController {
                     self.currentOpenBackgroundTasks?()
                 },
                 onOpenDailySummary: { [weak self] in
-                    guard let self, self.acceptsBackgroundAction(for: identity) else { return }
+                    guard let self, self.acceptsBackgroundAction(for: identity) || self.acceptsLauncherAction(for: identity) else { return }
                     self.currentOpenDailySummary?()
                 },
                 onFocusExtend: { [weak self] in self?.currentFocusExtend?() },
@@ -525,21 +557,42 @@ final class MacAssistantPanelController {
                 onStartFocusObjective: { [weak self] obj in self?.currentStartFocusObjective?(obj) },
                 onPlayBriefing: { [weak self] in self?.currentPlayBriefing?() },
                 onFocusTogglePause: { [weak self] in self?.currentFocusTogglePause?() },
+                onAsk: { [weak self] question in
+                    guard let self, self.acceptsLauncherAction(for: identity) else { return false }
+                    return self.currentAsk?(question) == true
+                },
+                onEditing: { [weak self] editing in
+                    guard let self, self.acceptsLauncherAction(for: identity) else { return }
+                    self.editingQuestion = editing
+                    if editing {
+                        self.panel?.makeKey()
+                    } else if self.observesPointer {
+                        self.pointerMoved(to: NSEvent.mouseLocation)
+                    }
+                },
                 onCancel: { [weak self] in self?.currentCancel?() },
-                onFinish: { [weak self] in self?.currentFinish?() },
                 onInvoke: { [weak self] in self?.currentInvoke?() },
                 onPushToTalkPress: currentPushToTalkPress,
                 onPushToTalkRelease: currentPushToTalkRelease,
-                onDismiss: { [weak self] in self?.hideCurrentPresentation() }
+                onDismiss: { [weak self] in
+                    guard let self, self.renderedIdentity == identity else { return }
+                    self.hideCurrentPresentation()
+                }
             )
             if let host = panel.contentView as? MacAssistantHostingView<MacAssistantNotchSurface> {
                 host.rootView = surface
             } else {
-                panel.contentView = MacAssistantHostingView(rootView: surface)
+                let host = MacAssistantHostingView(rootView: surface)
+                // Panel placement owns the window size. An outgoing SwiftUI
+                // transition must not impose constraints from the previous view.
+                host.sizingOptions = []
+                panel.contentView = host
             }
             renderedIdentity = identity
+            renderedTranscript = currentTranscript
             renderedAudioLevel = currentAudioLevel
             renderedSpeechProgress = currentSpeechProgress
+            renderedPushToTalk = currentPushToTalk
             if identityChanged, currentConnectionRequest == nil,
                let delay = Self.autoHideDelay(for: currentState == .idle && currentResponse != nil ? .success : currentState, signal: currentSignal, backgroundActivity: backgroundActivity, focusActivity: focusActivity, isHovered: isHovered) {
                 autoHideTask = Task { @MainActor [weak self] in
@@ -558,28 +611,40 @@ final class MacAssistantPanelController {
             hasNotch: hasNotch,
             notchCenterX: hasNotch ? Self.notchEntryRect(for: screen).midX : screen.frame.midX
         )
-        if panel.frame != frame {
-            let shouldAnimate = currentAnimation != .minimal && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            if !panel.isVisible {
-                panel.setFrame(NSRect(x: frame.minX, y: frame.maxY - 1, width: frame.width, height: 1), display: false)
-            }
-            if shouldAnimate {
-                NSAnimationContext.runAnimationGroup { context in
-                    context.duration = SuzzmeTheme.Motion.presenceExpansion
-                    context.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
-                    panel.animator().setFrame(frame, display: true)
-                } completionHandler: { [weak self] in
-                    Task { @MainActor [weak self] in
-                        guard let self, self.renderedIdentity == identity,
-                              self.suppressedIdentity == nil, self.collapseTask == nil else { return }
-                        self.updatePointerCapture(to: NSEvent.mouseLocation)
-                    }
+        let wasVisible = panel.isVisible
+        let shouldAnimate = wasVisible && !interruptedCollapse && currentAnimation != .minimal
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if shouldAnimate, resizing?.target != frame, resizing != nil || panel.frame != frame {
+            let id = UUID()
+            resizing = (id, frame)
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = SuzzmeTheme.Motion.presenceExpansion
+                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
+                // Retarget the AppKit animation from its current on-screen position.
+                panel.animator().setFrame(frame, display: true)
+            } completionHandler: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.resizing?.id == id else { return }
+                    self.resizing = nil
+                    if panel.frame != frame { panel.setFrame(frame, display: true) }
+                    self.updatePointerCapture(to: NSEvent.mouseLocation)
                 }
-            } else { panel.setFrame(frame, display: true) }
+            }
+        } else if !shouldAnimate, !wasVisible || interruptedCollapse || resizing != nil || panel.frame != frame {
+            resizing = nil
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0
+                panel.animator().setFrame(frame, display: true)
+                panel.animator().alphaValue = 1
+            }
         }
         // Public window behavior can be reset when macOS reorders a panel.
-        panel.collectionBehavior = Self.collectionBehavior
-        panel.orderFrontRegardless()
+        if panel.collectionBehavior != Self.collectionBehavior {
+            panel.collectionBehavior = Self.collectionBehavior
+        }
+        if !wasVisible || interruptedCollapse {
+            panel.orderFrontRegardless()
+        }
         updatePointerCapture(to: NSEvent.mouseLocation)
     }
 
@@ -600,6 +665,11 @@ final class MacAssistantPanelController {
         } else {
             panel.ignoresMouseEvents = !MacPresencePointerRegion.contains(point, in: panel.frame, shape: shape)
         }
+    }
+
+    private func acceptsLauncherAction(for identity: PresentationIdentity) -> Bool {
+        canOpenLauncher && identity.isHovered && identity.hasNotch && renderedIdentity == identity
+            && suppressedIdentity == nil && collapseTask == nil
     }
 
     private func acceptsBackgroundAction(for identity: PresentationIdentity) -> Bool {
@@ -722,14 +792,11 @@ enum MacAssistantPanelPlacement {
         notchCenterX: CGFloat
     ) -> NSRect {
         let width = min(size.width, visibleFrame.width)
-        let height = min(size.height, hasNotch ? screenFrame.height : visibleFrame.height)
+        let topEdge = hasNotch ? screenFrame.maxY : max(visibleFrame.minY, visibleFrame.maxY - 8)
+        let height = min(size.height, topEdge - visibleFrame.minY)
         let centerX = hasNotch ? notchCenterX : visibleFrame.midX
         let x = min(max(visibleFrame.minX, centerX - width / 2), visibleFrame.maxX - width)
-        let topEdge = hasNotch ? screenFrame.maxY : visibleFrame.maxY - 8
-        let minimumY = hasNotch ? screenFrame.minY : visibleFrame.minY
-        let maximumY = hasNotch ? screenFrame.maxY : visibleFrame.maxY
-        let y = min(max(minimumY, topEdge - height), maximumY - height)
-        return NSRect(x: x, y: y, width: width, height: height)
+        return NSRect(x: x, y: topEdge - height, width: width, height: height)
     }
 }
 
@@ -747,7 +814,10 @@ struct MacAssistantNotchSurface: View {
     var connectionRequest: MacGitHubConnectionRequest?
     var response: String?
     var audioLevel: Double = 0
+    var transcript = ""
     var speechProgress: Double = 0
+    var isPushToTalk = false
+    private var isPreparingHeldVoice: Bool { isPushToTalk && state == .understanding }
     var contextLabels: [String] = []
     var backgroundActivity: ScheduledBriefingActivity?
     var focusActivity: MacFocusActivity?
@@ -765,8 +835,9 @@ struct MacAssistantNotchSurface: View {
     var onStartFocusObjective: ((DailyFocusObjective) -> Void)? = nil
     var onPlayBriefing: (() -> Void)? = nil
     var onFocusTogglePause: (() -> Void)? = nil
+    var onAsk: ((String) -> Bool)?
+    var onEditing: ((Bool) -> Void)?
     let onCancel: () -> Void
-    var onFinish: () -> Void = {}
     let onInvoke: () -> Void
     var onPushToTalkPress: (() -> Void)?
     var onPushToTalkRelease: (() -> Void)?
@@ -846,7 +917,7 @@ struct MacAssistantNotchSurface: View {
                 )
             } else if isQuietIdle && hasNotch {
                 if isHovered {
-                    hoverControls
+                    hoverControls.transition(.opacity)
                 }
             } else if let activity = visibleBackgroundActivity {
                 ScrollView {
@@ -867,21 +938,42 @@ struct MacAssistantNotchSurface: View {
                     theme: theme,
                     animation: animation,
                     proactiveSignal: signal,
+                    showsCancel: state != .speaking,
                     systemSurface: true,
                     audioLevel: audioLevel,
                     speechProgress: speechProgress,
-                    contextTitle: !contextLabels.isEmpty && [.understanding, .gatheringContext, .reasoning].contains(state) ? "Looking at this…" : nil,
+                    contextTitle: isPreparingHeldVoice ? "Getting ready to listen…" :
+                        !contextLabels.isEmpty && [.understanding, .gatheringContext, .reasoning].contains(state) ? "Looking at this…" : nil,
                     onCancel: onCancel
                 )
                 if state == .listening {
+                    Text(transcript.isEmpty ? "Speak naturally. I’m listening…" : transcript)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(transcript.isEmpty ? 0.7 : 1))
+                        .lineLimit(2)
+                        .truncationMode(.head)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, SuzzmeTheme.Spacing.medium)
+                        .accessibilityLabel(transcript.isEmpty ? "Waiting for speech" : "Recognized speech: \(transcript)")
+                        .accessibilityIdentifier("suzzme-notch-voice-transcript")
+                    Text(isPushToTalk ? "Release to send" : "Pause to send automatically")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.8))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, SuzzmeTheme.Spacing.medium)
+                        .padding(.bottom, SuzzmeTheme.Spacing.small)
+                } else if state == .speaking {
                     HStack {
+                        Text("Reading the answer aloud")
+                            .font(.caption).foregroundStyle(.white.opacity(0.8))
                         Spacer(minLength: 0)
-                        Button("Done", action: onFinish)
-                            .buttonStyle(.borderedProminent)
-                            .tint(colors.primary)
-                            .keyboardShortcut(.defaultAction)
-                            .accessibilityHint("Finish recording and send the words to Suzzme")
+                        Button("Stop speaking", action: onCancel)
+                            .buttonStyle(.bordered)
+                            .accessibilityIdentifier("suzzme-notch-voice-stop")
+                            .keyboardShortcut(.cancelAction)
                     }
+                    .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
                     .padding(.horizontal, SuzzmeTheme.Spacing.medium)
                     .padding(.bottom, SuzzmeTheme.Spacing.small)
                 }
@@ -890,10 +982,17 @@ struct MacAssistantNotchSurface: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, SuzzmeTheme.Spacing.medium)
                 }
-                if let response {
+                if isPreparingHeldVoice, let response {
+                    Text(response)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.8))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, SuzzmeTheme.Spacing.medium)
+                } else if !isPreparingHeldVoice, let response {
                     ScrollView {
                         SuzzmeAnswerCard(text: response, systemSurface: true)
                     }
+                    .frame(maxHeight: 150)
                     .scrollBounceBehavior(.basedOnSize)
                     .padding(.horizontal, SuzzmeTheme.Spacing.medium)
                     HStack(spacing: SuzzmeTheme.Spacing.small) {
@@ -951,6 +1050,22 @@ struct MacAssistantNotchSurface: View {
         }
         .padding(.top, hasNotch ? notchHeight : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .overlay(alignment: .top) {
+            if isQuietIdle && hasNotch && notchHeight >= 20 {
+                HStack {
+                    SuzzmeMascot(state: .idle, size: min(24, notchHeight - 2), animation: .minimal)
+                        .shadow(color: colors.primary.opacity(0.48), radius: 6)
+                    Spacer()
+                    Image(systemName: "waveform")
+                        .font(.body.bold()).foregroundStyle(colors.highlight)
+                        .frame(width: 24)
+                }
+                .padding(.horizontal, 18)
+                .frame(height: notchHeight)
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
+            }
+        }
         .background(.black, in: shape)
         .clipShape(shape)
         .overlay {
@@ -971,78 +1086,28 @@ struct MacAssistantNotchSurface: View {
         .animation(surfaceTransition, value: signal)
         .animation(surfaceTransition, value: visibleBackgroundActivity)
         .animation(surfaceTransition, value: visibleFocusActivity?.id)
-        .animation(surfaceTransition, value: visibleFocusActivity?.remainingSeconds)
+        .animation(surfaceTransition, value: isHovered)
+        .animation(surfaceTransition, value: visibleFocusActivity?.isPaused)
         .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(
             visibleFocusActivity.map { "Suzzme Focus Session. \($0.title). \($0.remainingDescription)" }
-            ?? (isQuietIdle && hasNotch ? "Suzzme. Talk to Suzzme" : (visibleBackgroundActivity.map { "Suzzme. Daily Summary. \($0.title)" } ?? presentation.systemStatus))
+            ?? (isQuietIdle && hasNotch ? (isHovered ? "Ask Suzzme and quick actions" : "Talk to Suzzme") : (visibleBackgroundActivity.map { "Suzzme. Daily Summary. \($0.title)" } ?? presentation.systemStatus))
         )
     }
 
     private var hoverControls: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: SuzzmeTheme.Spacing.xs) {
-                Button(action: onInvoke) {
-                    HStack(spacing: 4) {
-                        SuzzmeMascot(state: .idle, size: 22, animation: .minimal)
-                            .accessibilityHidden(true)
-                        Text("Talk")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white)
-                    }
-                    .frame(minHeight: 28)
-                    .padding(.horizontal, 8)
-                    .background(.white.opacity(0.12), in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .keyboardShortcut(.defaultAction)
-                .accessibilityIdentifier("suzzme-notch-talk")
-                .accessibilityLabel("Talk to Suzzme")
-                .help("Click to start talking")
-
-                if let onPlayBriefing {
-                    Button(action: onPlayBriefing) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "waveform")
-                                .font(.caption2)
-                                .foregroundStyle(SuzzmeTheme.intelligencePrimary)
-                            Text("Briefing")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white)
-                        }
-                        .frame(minHeight: 28)
-                        .padding(.horizontal, 8)
-                        .background(.white.opacity(0.12), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("suzzme-notch-play-briefing")
-                    .accessibilityLabel("Play Morning Briefing")
-                    .help("Listen to executive morning briefing with natural voice")
-                }
-
+        VStack(spacing: 8) {
+            MacNotchQuestionField(onAsk: onAsk, onEditing: onEditing, dismiss: onDismiss)
+            HStack(spacing: 6) {
+                notchAction("Talk", "mic.fill", .cyan, "talk", onInvoke)
                 if let onOpenDailySummary {
-                    Button(action: onOpenDailySummary) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "sun.max.fill")
-                                .font(.caption2)
-                                .foregroundStyle(.yellow)
-                            Text("Plan")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white)
-                        }
-                        .frame(minHeight: 28)
-                        .padding(.horizontal, 8)
-                        .background(.white.opacity(0.12), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("suzzme-notch-briefing")
-                    .accessibilityLabel("Open Daily Briefing and Focus Plan")
-                    .help("Open Today's Focus & Daily Briefing")
+                    notchAction("Summary", "sun.max.fill", .orange, "briefing", onOpenDailySummary)
                 }
-
+                if let onPlayBriefing {
+                    notchAction("Briefing", "play.fill", .mint, "play-briefing", onPlayBriefing)
+                }
                 if let onPushToTalkPress, let onPushToTalkRelease {
-                    Spacer(minLength: 0)
                     MacNotchHoldToTalkControl(onPress: onPushToTalkPress,
                         onRelease: onPushToTalkRelease, onAccessibleActivate: onInvoke)
                 }
@@ -1058,10 +1123,10 @@ struct MacAssistantNotchSurface: View {
                     VStack(alignment: .leading, spacing: 0) {
                         HStack(spacing: 4) {
                             Text("THE ONE THING")
-                                .font(.system(size: 9, weight: .bold))
+                                .font(.caption2.weight(.semibold))
                                 .foregroundStyle(SuzzmeTheme.intelligencePrimary)
                             Text("· \(objective.source)")
-                                .font(.system(size: 9, weight: .medium))
+                                .font(.caption2)
                                 .foregroundStyle(.white.opacity(0.60))
                         }
                         Text(objective.title)
@@ -1097,9 +1162,26 @@ struct MacAssistantNotchSurface: View {
                 .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
         }
-        .padding(.horizontal, SuzzmeTheme.Spacing.small)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 22)
+        .padding(.vertical, 8)
+    }
+
+    private func notchAction(_ title: String, _ symbol: String, _ tint: Color,
+                             _ id: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: symbol).foregroundStyle(tint)
+                Text(title).foregroundStyle(.white)
+            }
+            .font(.subheadline.weight(.semibold))
+            .fixedSize()
+            .frame(maxWidth: .infinity, minHeight: SuzzmeTheme.Layout.touchTarget)
+            .background(tint.opacity(reduceTransparency ? 0.22 : 0.14), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("suzzme-notch-\(id)")
+        .accessibilityLabel(id == "talk" ? "Talk to Suzzme" : id == "briefing" ? "Open Daily Summary" : "Play briefing")
     }
 
     private var contextChips: some View {
@@ -1134,7 +1216,8 @@ struct MacAssistantNotchSurface: View {
     }
 
     private var statusAccent: Color? {
-        switch presentation.emphasis {
+        if visibleFocusActivity?.isPaused == true { return SuzzmeTheme.warning }
+        return switch presentation.emphasis {
         case .success: SuzzmeTheme.success
         case .error: SuzzmeTheme.warning
         case .ambient, .active, .confirmation: nil
@@ -1142,8 +1225,59 @@ struct MacAssistantNotchSurface: View {
     }
 
     private var surfaceTransition: Animation? {
-        guard !reduceMotion, animation != .minimal, scenePhase == .active else { return nil }
+        guard !reduceMotion, animation != .minimal, scenePhase == .active,
+              state != .awaitingConfirmation, state != .error,
+              review == nil, connectionRequest == nil else { return nil }
         return .spring(duration: SuzzmeTheme.Motion.presenceExpansion, bounce: animation == .pulse ? 0.08 : 0)
+    }
+}
+
+private struct MacNotchQuestionField: View {
+    let onAsk: ((String) -> Bool)?
+    let onEditing: ((Bool) -> Void)?
+    let dismiss: () -> Void
+    @State private var draft = ""
+    @FocusState private var focused: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private var question: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            TextField("Ask Suzzme anything…", text: $draft)
+                .textFieldStyle(.plain)
+                .font(.body)
+                .foregroundStyle(.white)
+                .focused($focused)
+                .onChange(of: focused) { onEditing?($1) }
+                .onSubmit(submit)
+                .onExitCommand(perform: dismiss)
+                .accessibilityIdentifier("suzzme-notch-question")
+                .padding(.leading, 15)
+            Button(action: submit) {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.title)
+                    .foregroundStyle(question.isEmpty ? Color.gray : .white)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(question.isEmpty || onAsk == nil)
+            .accessibilityLabel("Send question")
+            .accessibilityIdentifier("suzzme-notch-send")
+        }
+        .background(Color(white: 0.105), in: RoundedRectangle(cornerRadius: 14))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(contrast == .increased ? .white : .white.opacity(focused ? 0.55 : 0.13))
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func submit() {
+        guard !question.isEmpty, onAsk?(question) == true else { return }
+        draft = ""
+        focused = false
     }
 }
 
@@ -1364,11 +1498,25 @@ enum MacAssistantSurfaceMetrics {
                               min(max(328, cutoutWidth + 148), 380.0))
         if showsFocus {
             width = isHovered ? max(380, cutoutWidth + 180) : max(320, cutoutWidth + 140)
-            height = isHovered ? 186 : 38
+            height = isHovered ? 224 : 38
         } else if hasDetail {
             width = connectionRequest == nil ? activeWidth : max(activeWidth, 560)
-            if showsBackground {
-                height = 296
+            if showsBackground, let activity = backgroundActivity {
+                // Short receipts fit their content; longer recovery text remains
+                // bounded by the existing scroll surface. Include native button
+                // chrome and the same outer padding used by the rendered view.
+                let textWidth = max(1, activeWidth - 2 * SuzzmeTheme.Spacing.medium)
+                func measuredHeight(_ text: String, style: NSFont.TextStyle) -> CGFloat {
+                    ceil((text as NSString).boundingRect(
+                        with: CGSize(width: textWidth, height: 1_000),
+                        options: [.usesLineFragmentOrigin, .usesFontLeading],
+                        attributes: [.font: NSFont.preferredFont(forTextStyle: style)]
+                    ).height)
+                }
+                let headerHeight = max(44, measuredHeight(activity.title, style: .headline) + 20)
+                let messageHeight = measuredHeight(activity.message, style: .subheadline)
+                let retryHeight: CGFloat = activity.retryAt == nil ? 0 : 24
+                height = min(296, ceil(headerHeight + messageHeight + retryHeight + 88))
             } else if connectionRequest != nil {
                 height = 210
             } else if review != nil {
@@ -1384,11 +1532,10 @@ enum MacAssistantSurfaceMetrics {
             }
         } else if compactIdle {
             if isHovered {
-                let hasObjective = primaryObjective != nil
-                width = hasObjective ? max(400, cutoutWidth + 180) : max(340, cutoutWidth + 144)
-                height = hasObjective ? 84 : 54
+                width = max(464, cutoutWidth + 120)
+                height = primaryObjective == nil ? 120 : 180
             } else {
-                width = max(196, cutoutWidth + 12)
+                width = max(196, cutoutWidth + 96)
                 height = 8
             }
         } else if state == .idle {
@@ -1396,7 +1543,7 @@ enum MacAssistantSurfaceMetrics {
             height = 78
         } else {
             width = activeWidth
-            height = state == .listening ? 146 : 78
+            height = state == .listening ? 150 : state == .speaking ? 146 : 78
         }
         return CGSize(width: width, height: height + max(0, notchHeight) + (showsBackground || contextLabels.isEmpty ? 0 : 32))
     }
@@ -1406,6 +1553,8 @@ enum MacAssistantSurfaceMetrics {
 /// Its source runs on the main run loop; no event is swallowed or rewritten.
 @MainActor @Observable
 final class MacInvocationShortcutMonitor {
+    nonisolated(unsafe) static var onMagicReplyTrigger: (@MainActor () -> Void)?
+
     private(set) var status: MacGlobalShortcutStatus = .disabled
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
@@ -1535,6 +1684,12 @@ final class MacInvocationShortcutMonitor {
             return
         }
         guard status == .ready else { return }
+        if eventType == .keyDown, keyCode == 15, modifiers == [.command, .shift], !isRepeat {
+            Task { @MainActor in
+                Self.onMagicReplyTrigger?()
+            }
+            return
+        }
         if eventType == .keyDown, keyCode == 53, !isRepeat,
            isInvocationActive?() == true {
             _ = reducer.handle(.init(kind: .reset, modifiers: modifiers), shortcut: shortcut)
