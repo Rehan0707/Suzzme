@@ -17,7 +17,7 @@ struct SuzzmeSessionActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: SuzzmeLiveActivityAttributes.self) { context in
             SuzzmeSessionLockScreen(context: context)
-                .widgetURL(destination(for: context.state.phase))
+                .widgetURL(context.state.phase.destination)
         } dynamicIsland: { context in
             let color = context.state.appearance.islandColor
             return DynamicIsland {
@@ -38,16 +38,10 @@ struct SuzzmeSessionActivity: Widget {
                 SuzzmeIslandMinimal(context: context, color: color)
             }
             .keylineTint(color)
-            .widgetURL(destination(for: context.state.phase))
+            .widgetURL(context.state.phase.destination)
         }
     }
 
-    private func destination(for phase: SuzzmeLiveActivityPhase) -> URL? {
-        switch phase {
-        case .summaryReady, .urgentReady: URL(string: "suzzme://summary")
-        default: URL(string: "suzzme://ask")
-        }
-    }
 }
 
 private struct SuzzmeIslandLeading: View {
@@ -80,7 +74,7 @@ private struct SuzzmeIslandTrailing: View {
     @ViewBuilder var body: some View {
         switch context.state.design {
         case .companion, .focus:
-            Text("Suzzme").font(typeSize.isAccessibilitySize ? .caption : .headline).lineLimit(1).foregroundStyle(.white)
+            Text("Suzzme").font(typeSize.isAccessibilitySize ? .caption.weight(.semibold) : .headline).lineLimit(1).foregroundStyle(.white)
         case .briefing:
             Text("Daily briefing").font(typeSize.isAccessibilitySize ? .caption : .headline).lineLimit(1).foregroundStyle(.white)
         }
@@ -119,7 +113,7 @@ private struct SuzzmeIslandCompactTrailing: View {
                 color: color, motionEnabled: context.state.motionEnabled)
         case .briefing:
             Text(context.isStale ? "Open" : context.state.phase.compactLabel)
-                .font(.caption2.weight(.semibold)).lineLimit(1).foregroundStyle(color)
+                .font(.caption.weight(.semibold)).lineLimit(1).foregroundStyle(.white)
                 .accessibilityLabel(context.isStale ? "Open Suzzme to continue" : context.state.phase.title)
         case .focus:
             SuzzmeActivitySymbol(phase: context.state.phase, stale: context.isStale,
@@ -132,26 +126,19 @@ private struct SuzzmeIslandMinimal: View {
     let context: ActivityViewContext<SuzzmeLiveActivityAttributes>
     let color: Color
 
-    @ViewBuilder var body: some View {
-        HStack(spacing: 0) {
-        switch context.state.design {
-        case .companion:
-            SuzzmeActivityFace(phase: context.state.phase, color: color,
-                motionEnabled: context.state.motionEnabled, stale: context.isStale)
-                .frame(width: 22, height: 22).accessibilityHidden(true)
-        case .briefing:
-            Image(systemName: context.isStale ? "moon" : "sun.horizon.fill")
-                .font(.system(size: 16, weight: .semibold)).foregroundStyle(color)
-                .accessibilityLabel(context.isStale ? "Open Suzzme to continue" : "Daily briefing")
-        case .focus:
-            Image(systemName: context.isStale ? "moon" : context.state.phase.symbol)
-                .font(.system(size: 16, weight: .semibold)).foregroundStyle(color)
-                .accessibilityLabel(context.isStale ? "Open Suzzme to continue" : context.state.phase.title)
-        }
+    var body: some View {
+        Group {
+            if context.state.design == .companion && !context.isStale {
+                SuzzmeActivityFace(phase: context.state.phase, color: color, motionEnabled: false, stale: false)
+                    .frame(width: 22, height: 22)
+            } else {
+                SuzzmeActivitySymbol(phase: context.state.phase, stale: context.isStale,
+                    color: color, motionEnabled: false)
+            }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Suzzme")
-        .accessibilityValue(context.isStale ? "Open Suzzme to continue" : context.state.phase.title)
+        .accessibilityValue(context.isStale ? "Open Suzzme to continue" : context.state.phase.shortStatus)
     }
 }
 
@@ -172,26 +159,20 @@ private struct SuzzmeSessionExpanded: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(context.state.phase.displayTitle(stale: context.isStale,
-                accessibilitySize: dynamicTypeSize.isAccessibilitySize))
-                .font(dynamicTypeSize.isAccessibilitySize ? .caption : .headline)
-                .lineLimit(1).fixedSize(horizontal: false, vertical: true)
-                    .modifier(SuzzmeActivityContentMotion(phase: context.state.phase,
-                        enabled: context.state.motionEnabled, stale: context.isStale))
+            Text(context.isStale ? "Open Suzzme" : dynamicTypeSize.isAccessibilitySize && context.state.phase.opensSummary
+                ? "Ready" : context.state.phase.displayTitle(stale: false, accessibilitySize: dynamicTypeSize.isAccessibilitySize))
+                .font(.headline)
+                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
             if !context.isStale && !dynamicTypeSize.isAccessibilitySize {
                 Text(context.state.phase.detail).font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if (context.state.phase == .summaryReady || context.state.phase == .urgentReady), let destination = URL(string: "suzzme://summary") {
-                    Link("Read summary", destination: destination)
-                        .font(dynamicTypeSize.isAccessibilitySize ? .caption.weight(.semibold) : .subheadline.weight(.semibold)).frame(minHeight: 44)
+            if !context.isStale, let destination = context.state.phase.destination {
+                if context.state.phase.opensSummary {
+                    action("Read summary", destination: destination)
+                } else if context.state.phase == .confirmation {
+                    action("Review in Suzzme", destination: destination)
                 }
-                if context.state.phase == .confirmation, let destination = URL(string: "suzzme://ask") {
-                Link(dynamicTypeSize.isAccessibilitySize ? "Review" : "Review in Suzzme", destination: destination)
-                    .font(dynamicTypeSize.isAccessibilitySize ? .caption.weight(.semibold) : .subheadline.weight(.semibold)).frame(minHeight: 44)
-                        .transition(.opacity)
-                    .foregroundStyle(context.state.appearance.islandColor)
-                    .accessibilityLabel("Review in Suzzme")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -199,6 +180,16 @@ private struct SuzzmeSessionExpanded: View {
         .modifier(SuzzmeActivityContentMotion(phase: context.state.phase,
             enabled: context.state.motionEnabled, stale: context.isStale))
         .accessibilityElement(children: .contain)
+    }
+
+    private func action(_ title: LocalizedStringKey, destination: URL) -> some View {
+        Link(destination: destination) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .foregroundStyle(.white)
     }
 }
 
