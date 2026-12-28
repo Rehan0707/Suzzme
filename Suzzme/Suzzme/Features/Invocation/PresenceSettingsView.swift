@@ -23,7 +23,7 @@ struct PresenceSettingsView: View {
                         get: { SuzzmeMascotColor(rawValue: characterColor) ?? .blue },
                         set: { color in
                             characterColor = color.rawValue
-                            Task { await environment.mascotColorChanged(color.rawValue) }
+                            Task { await environment.companionAppearance.colorChanged(color.rawValue) }
                         }
                     ))
                     Text("Your companion’s color also colors Suzzme’s presence, controls, and app. It syncs across devices signed into your Suzzme account.")

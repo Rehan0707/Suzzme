@@ -157,7 +157,8 @@ final class AppEnvironment {
     private(set) var lastVoiceResponse: SuzzmeCoreResponse?
     private(set) var lastVoiceResponseRevision = UUID()
     var scheduledFocusBlockIDs: Set<UUID> = []
-    var activeFocusActivity: MacFocusActivity?
+    let focusSession = FocusSessionController()
+    let companionAppearance = CompanionAppearanceSync()
     private let itemStore: SuzzmeItemStore?
     private let memoryStore: LongTermMemoryStore?
     private(set) var briefing: DailyBriefing?
@@ -2318,61 +2319,6 @@ final class AppEnvironment {
         return timeline.primaryObjective
     }
 
-    func startFocusSession(for block: ProposedFocusBlock) {
-        let now = Date.now
-        let duration = TimeInterval(block.durationMinutes * 60)
-        let end = now.addingTimeInterval(duration)
-        activeFocusActivity = MacFocusActivity(
-            id: block.id,
-            title: block.title,
-            targetTasks: block.suggestedTasks,
-            startDate: now,
-            endDate: end,
-            isPaused: false
-        )
-    }
-
-    func startFocusSession(for objective: DailyFocusObjective, durationMinutes: Int = 25) {
-        let now = Date.now
-        let duration = TimeInterval(durationMinutes * 60)
-        let end = now.addingTimeInterval(duration)
-        activeFocusActivity = MacFocusActivity(
-            id: UUID(),
-            title: objective.title,
-            targetTasks: [objective.reason],
-            startDate: now,
-            endDate: end,
-            isPaused: false
-        )
-    }
-
-    func stopFocusSession() {
-        activeFocusActivity = nil
-    }
-
-    func extendFocusSession(minutes: Int = 5) {
-        guard let current = activeFocusActivity else { return }
-        let baseEnd = current.isPaused ? (current.pausedRemainingSeconds.map { Date.now.addingTimeInterval($0) } ?? current.endDate) : current.endDate
-        activeFocusActivity = MacFocusActivity(
-            id: current.id,
-            title: current.title,
-            targetTasks: current.targetTasks,
-            startDate: current.startDate,
-            endDate: baseEnd.addingTimeInterval(TimeInterval(minutes * 60)),
-            isPaused: current.isPaused,
-            pausedRemainingSeconds: current.isPaused ? (current.remainingSeconds + TimeInterval(minutes * 60)) : nil
-        )
-    }
-
-    func togglePauseFocusSession() {
-        guard let current = activeFocusActivity else { return }
-        if current.isPaused {
-            activeFocusActivity = current.resumed()
-        } else {
-            activeFocusActivity = current.paused()
-        }
-    }
-
     func playBriefingFromNotch() {
         Task { @MainActor in
             await speakCurrentBriefing()
@@ -2513,68 +2459,6 @@ final class AppEnvironment {
     }
 
     /// Same account-owned schedule on both devices. The phone never prepares it.
-    @ObservationIgnored private var appearanceSyncOwner: UUID?
-    @ObservationIgnored private var appearanceAccountID: String?
-    @ObservationIgnored private var lastSyncedMascotColor: String?
-
-    func mascotColorChanged(_ rawValue: String) async {
-        guard SuzzmeMascotColor(rawValue: rawValue) != nil,
-              let uid = CompanionAccountDeliveryStore.currentUID else { return }
-        UserDefaults.standard.set(rawValue, forKey: "suzzme.pendingMascotColor.\(uid)")
-        await syncCompanionAppearance()
-    }
-
-    func syncCompanionAppearance() async {
-        guard let uid = CompanionAccountDeliveryStore.currentUID else {
-            appearanceAccountID = nil
-            lastSyncedMascotColor = nil
-            return
-        }
-        guard appearanceSyncOwner == nil else { return }
-        let owner = UUID()
-        appearanceSyncOwner = owner
-        defer { if appearanceSyncOwner == owner { appearanceSyncOwner = nil } }
-        if appearanceAccountID != uid {
-            appearanceAccountID = uid
-            lastSyncedMascotColor = nil
-        }
-        let key = "suzzme.pendingMascotColor.\(uid)"
-        do {
-            if let pending = UserDefaults.standard.string(forKey: key),
-               SuzzmeMascotColor(rawValue: pending) != nil {
-                try await CompanionAccountDeliveryStore.saveMascotColor(pending, expectedUID: uid)
-                guard CompanionAccountDeliveryStore.currentUID == uid else { return }
-                if UserDefaults.standard.string(forKey: key) == pending {
-                    UserDefaults.standard.removeObject(forKey: key)
-                    lastSyncedMascotColor = pending
-                }
-                return
-            }
-            let remote = try await CompanionAccountDeliveryStore.loadMascotColor(expectedUID: uid)
-            guard CompanionAccountDeliveryStore.currentUID == uid,
-                  UserDefaults.standard.string(forKey: key) == nil else { return }
-            if let remote, let color = SuzzmeMascotColor(rawValue: remote) {
-                lastSyncedMascotColor = remote
-                SuzzmeMascotAppearance.shared.select(color)
-                UserDefaults.standard.set(remote, forKey: AccountWelcomeProgress.colorKey(for: uid))
-            } else if remote == nil {
-                // Seed a new account once. A phone joining an existing account
-                // reads the saved color before publishing its local default.
-                let color = SuzzmeMascotAppearance.shared.color.rawValue
-                UserDefaults.standard.set(color, forKey: key)
-                try await CompanionAccountDeliveryStore.saveMascotColor(color, expectedUID: uid)
-                guard CompanionAccountDeliveryStore.currentUID == uid else { return }
-                if UserDefaults.standard.string(forKey: key) == color {
-                    UserDefaults.standard.removeObject(forKey: key)
-                    lastSyncedMascotColor = color
-                }
-            }
-        } catch {
-            // Keep local choices queued for the existing foreground/background
-            // account refresh, including after network loss or app relaunch.
-        }
-    }
-
     #if os(iOS)
     func reconcileIPhoneSummaryReminder() async {
         guard let uid = CompanionSummaryStore.currentUser?.uid else { return }
@@ -2601,7 +2485,7 @@ final class AppEnvironment {
         #if os(iOS)
         await reconcileIPhoneSummaryReminder()
         #endif
-        await syncCompanionAppearance()
+        await companionAppearance.sync()
         guard !isRefreshingCompanionSchedule, let uid = CompanionSummaryStore.currentUser?.uid else { return }
         isRefreshingCompanionSchedule = true
         defer { isRefreshingCompanionSchedule = false }

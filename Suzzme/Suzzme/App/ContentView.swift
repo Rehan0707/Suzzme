@@ -141,7 +141,7 @@ struct ContentView: View {
                     UserDefaults.standard.set(color.rawValue, forKey: AccountWelcomeProgress.colorKey(for: uid))
                 }
                 SuzzmeMascotAppearance.shared.select(color)
-                Task { await environment.mascotColorChanged(color.rawValue) }
+                Task { await environment.companionAppearance.colorChanged(color.rawValue) }
                 #if os(macOS)
                 SuzzmeAppIconController.apply(color)
                 #endif
