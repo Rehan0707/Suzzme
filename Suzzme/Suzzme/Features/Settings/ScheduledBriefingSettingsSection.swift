@@ -14,7 +14,7 @@ struct ScheduledBriefingSettingsSection: View {
             ))
             .accessibilityHint("Turning this off also stops the current preparation")
 
-            Text("Uses your preferred time and sources you’ve enabled. Your data stays on this Mac; connected sources may need the internet.")
+            Text("Uses your preferred time and sources you’ve enabled. Summaries are prepared on this Mac and leave it only if you turn on iPhone sharing. Connected sources may need the internet.")
                 .font(.caption)
                 .foregroundStyle(SuzzmeTheme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
