@@ -82,8 +82,8 @@ struct ProfileSettingsView: View {
             EmailAccountSignInView {
                 showsEmailSignIn = false
                 UserDefaults.standard.set(false, forKey: "suzzme.auth.continueAsGuest")
-                accountEmail = Auth.auth().currentUser?.email
-                hasAccount = Auth.auth().currentUser != nil
+                accountEmail = !FirebaseApp.isConfigured ? nil : Auth.auth().currentUser?.email
+                hasAccount = FirebaseApp.isConfigured && Auth.auth().currentUser != nil
                 accountError = nil
                 #if os(iOS)
                 Task { await environment.loadCompanionSummary() }
@@ -145,8 +145,8 @@ struct ProfileSettingsView: View {
         #endif
         .onAppear {
             draftName = profileName
-            accountEmail = FirebaseApp.app() == nil ? nil : Auth.auth().currentUser?.email
-            hasAccount = FirebaseApp.app() != nil && Auth.auth().currentUser != nil
+            accountEmail = !FirebaseApp.isConfigured ? nil : Auth.auth().currentUser?.email
+            hasAccount = FirebaseApp.isConfigured && Auth.auth().currentUser != nil
         }
     }
 
@@ -155,12 +155,12 @@ struct ProfileSettingsView: View {
         !trimmedName.isEmpty && trimmedName != profileName.trimmingCharacters(in: .whitespacesAndNewlines)
     }
     private var usesAppleSignIn: Bool {
-        Auth.auth().currentUser?.providerData.contains { $0.providerID == "apple.com" } == true
+        FirebaseApp.isConfigured && Auth.auth().currentUser?.providerData.contains { $0.providerID == "apple.com" } == true
     }
 
     @MainActor
     private func deleteAccount(appleCredential: AuthCredential? = nil, appleAuthorizationCode: String? = nil) async {
-        guard !accountBusy, let user = Auth.auth().currentUser else { return }
+        guard !accountBusy, FirebaseApp.isConfigured, let user = Auth.auth().currentUser else { return }
         accountBusy = true
         isDeletingAccount = true
         accountError = nil
@@ -242,7 +242,9 @@ struct ProfileSettingsView: View {
         await CompanionPushRegistration.shared.disableRegistration()
         #endif
         do {
-            try Auth.auth().signOut()
+            if FirebaseApp.isConfigured {
+                try Auth.auth().signOut()
+            }
             GIDSignIn.sharedInstance.signOut()
             environment.gmailAccount.clearLocalSessionAfterAccountSignOut()
             UserDefaults.standard.set(false, forKey: "suzzme.auth.continueAsGuest")

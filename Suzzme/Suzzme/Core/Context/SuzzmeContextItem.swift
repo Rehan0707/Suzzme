@@ -101,7 +101,8 @@ enum SuzzmeContextError: LocalizedError, Sendable {
 /// Adapter for existing local Suzzme items. Future native connectors conform to
 /// `ContextSource`; they do not need special cases in the intelligence layer.
 struct SuzzmeItemContextSource: ContextSource {
-    let identifier = "suzzme-items"
+    static let sourceIdentifier = "suzzme-items"
+    var identifier: String { Self.sourceIdentifier }
     let items: [SuzzmeItem]
     func fetchContext(for request: SuzzmeContextRequest) async throws -> [SuzzmeContextItem] {
         try Task.checkCancellation()

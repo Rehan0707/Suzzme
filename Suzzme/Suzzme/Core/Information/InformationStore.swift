@@ -33,7 +33,7 @@ import SwiftData
               let sensitivity = SuzzmeContextSensitivity(rawValue: sensitivity), sensitivity != .restricted,
               let state = InformationObjectState(rawValue: objectState), normalizationVersion == 1,
               !externalID.isEmpty, externalID.count <= 512, !title.isEmpty,
-              title.count <= (source == .messages ? InformationLimits.selectedMessageCharacters : 240), location.count <= 180, entities.count <= 5,
+              title.count <= InformationLimits.titleCharacters(source: source, entities: entities), location.count <= (source == .whatsapp && entities.contains("announcement") ? 2_400 : 180), entities.count <= 5,
               entities.allSatisfy({ $0.count <= 60 }), sourceUpdatedAt.timeIntervalSince1970.isFinite,
               [effectiveAt, effectiveUntil].compactMap({ $0 }).allSatisfy({ $0.timeIntervalSince1970.isFinite }),
               PrivacyEngine().classify(([title, location, externalID] + entities).joined(separator: " ")).policy != .neverProcess,
@@ -91,14 +91,18 @@ struct InformationClearReceipt: Sendable {
         state.health = (enabled ? InformationHealthState.stale : .disabled).rawValue
         do { try modelContext.save() } catch { modelContext.rollback(); throw error }
     }
-    func begin(_ id: InformationSourceID, now: Date) throws -> InformationCycle {
+    func begin(_ id: InformationSourceID, now: Date, preserveHealth: Bool = false) throws -> InformationCycle {
         let state = try source(id)
         guard state.enabled else { throw InformationError.disabled }
         if let checkpoint = state.checkpoint, !checkpoint.timeIntervalSince1970.isFinite || checkpoint > now || checkpoint < now.addingTimeInterval(-InformationLimits.retention) { state.checkpoint = nil }
         let token = InformationCycle(id: UUID(), source: id, checkpoint: state.checkpoint)
-        cycles[id] = token.id; state.lastAttempt = now; state.health = InformationHealthState.stale.rawValue
+        cycles[id] = token.id; state.lastAttempt = now
+        if !preserveHealth { state.health = InformationHealthState.stale.rawValue }
         try modelContext.save()
         return token
+    }
+    func discard(_ cycle: InformationCycle) {
+        if cycles[cycle.source] == cycle.id { cycles.removeValue(forKey: cycle.source) }
     }
     func invalidate(respectingTaskCancellation: Bool = false) {
         guard !respectingTaskCancellation || !Task.isCancelled else { return }
@@ -121,7 +125,7 @@ struct InformationClearReceipt: Sendable {
         let candidates = Array(batch.observations.prefix(InformationLimits.intake))
         let complete = batch.complete && batch.observations.count <= InformationLimits.intake
         state.considered = candidates.count; state.accepted = 0; state.rejected = 0; state.deduplicated = 0; state.consolidated = 0
-        state.limited = !complete
+        state.limited = batch.coverageLimited || batch.observations.count > InformationLimits.intake
         var existing = try records()
         var seen: Set<String> = []
         var persisted = 0
@@ -148,9 +152,13 @@ struct InformationClearReceipt: Sendable {
                 let row = StoredInformationEvent(normalized)
                 if let previous {
                     previous.isSuperseded = true; row.supersedes = previous.id; state.consolidated += 1
-                    if raw.state == .cancelled { row.kind = InformationKind.cancellation.rawValue }
+                    if cycle.source == .notes { row.kind = InformationKind.generalUpdate.rawValue }
+                    else if raw.state == .cancelled { row.kind = InformationKind.cancellation.rawValue }
                     else if previous.effectiveAt != row.effectiveAt || previous.effectiveUntil != row.effectiveUntil || previous.isAllDay != row.isAllDay { row.kind = InformationKind.scheduleChange.rawValue }
-                    else if previous.location != row.location { row.kind = InformationKind.locationChange.rawValue }
+                    else if previous.location != row.location,
+                            cycle.source != .whatsapp || !raw.entities.contains("announcement") {
+                        row.kind = InformationKind.locationChange.rawValue
+                    }
                 }
                 modelContext.insert(row); existing.append(row); state.accepted += 1; persisted += 1
             }
@@ -165,6 +173,14 @@ struct InformationClearReceipt: Sendable {
                     guard persisted < InformationLimits.persistedPerCycle else { state.limited = true; continue }
                     let cancellation = InformationEvent(id: UUID(), source: old.source, externalID: old.externalID, kind: .generalUpdate, title: old.title, location: "", entities: [], sourceUpdatedAt: now, observedAt: now, effectiveAt: old.effectiveAt, effectiveUntil: old.effectiveUntil, expiresAt: now.addingTimeInterval(86400), sensitivity: old.sensitivity, fingerprint: old.fingerprint + ":absent", objectState: .absent, supersedes: old.id, isSuperseded: false, normalizationVersion: 1)
                     modelContext.insert(StoredInformationEvent(cancellation)); state.consolidated += 1; persisted += 1
+                }
+            }
+            if cycle.source == .messages && batch.replacesMessagesWindow {
+                // Retire out-of-window or withdrawn excerpts without inferring
+                // deletions in Messages or affecting manually shared text.
+                for row in existing where row.source == cycle.source.rawValue && row.externalID.hasPrefix("imessage:")
+                    && (!seen.contains(row.externalID) || row.isSuperseded) {
+                    modelContext.delete(row)
                 }
             }
             let validated = Set(batch.validatedExternalIDs.prefix(InformationLimits.records))
@@ -212,7 +228,10 @@ struct InformationClearReceipt: Sendable {
             if let window = query.window, !window.contains(event.effectiveAt ?? event.observedAt) { return false }
             if let entity = query.entity, !event.entities.contains(where: { $0.localizedCaseInsensitiveCompare(entity) == .orderedSame }) { return false }
             return true
-        }.sorted { $0.observedAt > $1.observedAt }.prefix(max(0, min(query.limit, InformationLimits.retrieval))).map { $0 }
+        }.sorted {
+            if $0.observedAt != $1.observedAt { return $0.observedAt > $1.observedAt }
+            return $0.sourceUpdatedAt > $1.sourceUpdatedAt
+        }.prefix(max(0, min(query.limit, InformationLimits.retrieval))).map { $0 }
     }
     func health(now: Date) throws -> [InformationHealth] {
         try InformationSourceID.allCases.map { id in
@@ -223,6 +242,11 @@ struct InformationClearReceipt: Sendable {
                          considered: row.considered, accepted: row.accepted, rejected: row.rejected, deduplicated: row.deduplicated, consolidated: row.consolidated, expired: row.expired, limited: row.limited)
         }
     }
+    func hasImportedMessages() throws -> Bool {
+        try records().contains { $0.source == InformationSourceID.messages.rawValue &&
+            $0.externalID.hasPrefix("selected-message:") && !$0.isSuperseded && $0.expiresAt > Date.now }
+    }
+
     func removeObjects(source id: InformationSourceID, prefix: String) throws {
         guard !prefix.isEmpty else { throw InformationError.malformed }
         cycles.removeValue(forKey: id)

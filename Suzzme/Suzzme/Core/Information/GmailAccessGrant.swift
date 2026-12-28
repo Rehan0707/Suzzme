@@ -25,6 +25,5 @@ protocol GmailAuthorizationProviding: Sendable {
 }
 
 extension GmailAuthorizationProviding {
-    func gmailSelection() async -> GmailSelection? { .init(mode: .recentInbox, generation: UUID(uuid: (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1))) }
     func gmailBodyAccess() async -> Bool { false }
 }

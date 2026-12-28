@@ -17,46 +17,111 @@ struct SuzzmeCompanionActivityCard: View {
     private var color: Color { appearance.color(dark: scheme == .dark) }
     private var accessible: Bool { typeSize.isAccessibilitySize }
     private var animates: Bool { motionEnabled && !stale && !reduceMotion && !luminanceReduced }
-    private var destination: URL? { URL(string: phase == .summaryReady || phase == .urgentReady ? "suzzme://summary" : "suzzme://ask") }
+    private var destination: URL? { phase.destination }
+    private var statusTitle: String {
+        stale ? "Open Suzzme to continue" : phase.title
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if !accessible {
-                HStack(spacing: 8) {
-                    SuzzmeActivityFace(phase: phase, color: color, motionEnabled: animates, stale: stale)
-                        .frame(width: 28, height: 28)
-                    Text("Suzzme").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                    Spacer(minLength: 8)
-                    SuzzmeActivitySymbol(phase: phase, stale: stale, color: color, motionEnabled: animates)
+        if accessible {
+            accessibleCard
+        } else if phase == .completed && !stale {
+            completedCard
+        } else {
+            activeCard
+        }
+    }
+
+    private var accessibleCard: some View {
+        let status = stale ? "Open Suzzme" : phase.shortStatus
+        return Group {
+            if let destination {
+                Link(destination: destination) {
+                    accessibleStatus(status)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityHint(phase.opensSummary ? "Opens Daily Summary" : "Opens Ask Suzzme")
+            } else {
+                accessibleStatus(status)
             }
-            Text(stale ? (accessible ? "Open Suzzme" : "Open Suzzme to continue") : accessible ? shortTitle : phase.title)
-                .font(.headline).lineLimit(accessible ? 1 : 2)
+        }
+        .padding(14)
+    }
+
+    private func accessibleStatus(_ status: String) -> some View {
+        Text(status)
+            .font(.headline)
+            .lineLimit(2)
+            .minimumScaleFactor(0.8)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var completedCard: some View {
+        HStack(spacing: 12) {
+            SuzzmeCharacterArtwork()
+                .frame(width: 32, height: 32)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Session complete")
+                    .font(.headline)
+                Text("Suzzme")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            if let destination {
+                Link(destination: destination) {
+                    Image(systemName: "arrow.up.right")
+                        .font(.body.weight(.semibold))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.circle)
+                .tint(color)
+                .accessibilityLabel("Open Suzzme")
+            }
+        }
+        .padding(14)
+        .accessibilityElement(children: .contain)
+    }
+
+    private var activeCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                SuzzmeActivityFace(phase: phase, color: color, motionEnabled: animates, stale: stale)
+                    .frame(width: 28, height: 28)
+                Text("Suzzme").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                SuzzmeActivitySymbol(phase: phase, stale: stale, color: color, motionEnabled: animates)
+            }
+            Text(statusTitle)
+                .font(.headline).lineLimit(2)
                 .contentTransition(animates ? .opacity : .identity)
-            if !accessible && !stale {
+            if !stale {
                 Text(phase.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             HStack(spacing: 8) {
-                if accessible {
-                    SuzzmeCharacterArtwork().frame(width: 26, height: 26)
-                } else if !phase.isTerminal && !stale {
+                if !phase.isTerminal && !stale {
                     Text(startedAt, style: .timer)
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         .accessibilityLabel("Session elapsed time")
-                } else {
-                    Label(stale ? "Update needed" : "Ready", systemImage: stale ? "clock" : "checkmark")
+                } else if !stale {
+                    Label("Ready", systemImage: "checkmark")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 4)
                 if let destination {
                     Link(destination: destination) {
-                        Text(phase == .summaryReady || phase == .urgentReady ? "Read summary" : accessible ? "Open" : "Open Suzzme")
+                        Text(phase.opensSummary ? "Read summary" : phase == .confirmation ? "Review" : "Open Suzzme")
                             .font(.subheadline.weight(.semibold))
-                            .frame(minWidth: 44, minHeight: 44)
+                            .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(color)
-                    .accessibilityLabel(phase == .summaryReady || phase == .urgentReady ? "Read summary in Suzzme" : "Open this session in Suzzme")
+                    .foregroundStyle(.primary)
                 }
             }
         }
@@ -68,19 +133,6 @@ struct SuzzmeCompanionActivityCard: View {
         .accessibilityValue(stale ? "Update needed" : phase.title)
     }
 
-    private var shortTitle: String {
-        switch phase {
-        case .listening: "Listening"
-        case .understanding: "Thinking"
-        case .checking: "Checking"
-        case .confirmation: "Review"
-        case .working: "Working"
-        case .speaking: "Speaking"
-        case .summaryReady: "Ready"
-        case .urgentReady: "Update ready"
-        case .completed: "Complete"
-        }
-    }
 }
 
 struct SuzzmeCompanionEntry: TimelineEntry {
@@ -94,55 +146,64 @@ struct SuzzmeCompanionSmallView: View {
     let entry: SuzzmeCompanionEntry
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.widgetRenderingMode) private var renderingMode
     private var phase: SuzzmeLiveActivityPhase? { entry.snapshot?.visiblePhase(at: entry.date) }
     private var color: Color { (entry.snapshot?.appearance ?? .blue).color(dark: scheme == .dark) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                SuzzmeCharacterArtwork().frame(width: typeSize.isAccessibilitySize ? 28 : 40, height: typeSize.isAccessibilitySize ? 28 : 40)
-                Spacer(minLength: 8)
-                Image(systemName: phase?.symbol ?? "sun.horizon")
-                    .font(.caption.weight(.semibold)).foregroundStyle(color)
-                    .widgetAccentable().accessibilityHidden(true)
+            if !typeSize.isAccessibilitySize {
+                HStack {
+                    if renderingMode == .fullColor {
+                        SuzzmeCharacterArtwork().frame(width: 36, height: 36)
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: phase?.symbol ?? "sun.horizon")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(renderingMode == .fullColor ? color : .primary)
+                        .widgetAccentable()
+                }
+                .accessibilityHidden(true)
             }
             Spacer(minLength: 0)
-            Text(typeSize.isAccessibilitySize ? status : title)
-                .font(typeSize.isAccessibilitySize ? .caption : .headline)
-                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            if typeSize.isAccessibilitySize {
+                ViewThatFits(in: .horizontal) {
+                    Text(status).font(.headline).fixedSize()
+                    Text(compactStatus)
+                        .font(.caption2.weight(.semibold))
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                }
+            } else {
+                Text(status)
+                    .font(.headline)
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            }
             if !typeSize.isAccessibilitySize {
-                Text(status).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                Text(phase?.opensSummary == false ? "Ask Suzzme" : "Daily Summary")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .widgetURL(URL(string: phase == nil || phase == .summaryReady || phase == .urgentReady ? "suzzme://summary" : "suzzme://ask"))
+        .widgetURL(phase?.destination ?? URL(string: "suzzme://summary"))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Suzzme Companion")
         .accessibilityValue(status)
         .accessibilityHint("Opens the related content in Suzzme")
     }
 
-    private var title: String {
-        switch phase {
-        case .summaryReady: "Your day,\nunderstood."
-        case .urgentReady: "An update\nfor you."
-        case .understanding: "Connecting\nthe dots."
-        case .checking: "Your context,\ntogether."
-        case .speaking: "A little\nperspective."
-        case .listening: "A moment\nto listen."
-        case .confirmation: "Your review\ncomes first."
-        case .working: "Your request,\nin progress."
-        case .completed: "All done."
-        case nil: "Your day,\nwith Suzzme."
-        }
+    private var status: String {
+        phase?.shortStatus ?? "Open Suzzme to check"
     }
 
-    private var status: String {
+    private var compactStatus: String {
         switch phase {
-        case .summaryReady: "Ready to read"
-        case .understanding: "Thinking"
-        case nil: "Open Suzzme"
-        default: phase?.title ?? "Open Suzzme"
+        case .summaryReady, .urgentReady: "Ready"
+        case .confirmation: "Review"
+        case .completed: "Done"
+        case nil: "Open"
+        default: status
         }
     }
 }

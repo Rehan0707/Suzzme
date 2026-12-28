@@ -4,52 +4,15 @@ import AVFoundation
 import Speech
 import NaturalLanguage
 import os
+#if canImport(SuzzmeSpeechKit)
+import SuzzmeSpeechKit
+#endif
 
 @MainActor @Observable
 final class VoiceSessionController: NSObject {
-    /// Delivery preferences for the existing native synthesizer. These do not
-    /// infer the user's emotions or create a separate assistant state machine.
-    enum DeliveryStyle: String, CaseIterable, Identifiable {
-        case warm, calm, natural
-        var id: String { rawValue }
-        var title: String {
-            switch self { case .warm: "Warm"; case .calm: "Calm"; case .natural: "System" }
-        }
-        var description: String {
-            switch self {
-            case .warm: "Gentle expression and an easy conversational pace."
-            case .calm: "Softer intonation, a little slower, with room between phrases."
-            case .natural: "The selected Apple voice’s original delivery."
-            }
-        }
-    }
-    enum SpeechEngine: String, CaseIterable, Identifiable {
-        case natural, apple, cloud
-        var id: String { rawValue }
-        var title: String {
-            switch self { case .natural: "Natural · On-device"; case .apple: "Apple Voice"; case .cloud: "Suzzme Voice" }
-        }
-    }
-    static var availableSpeechEngines: [SpeechEngine] {
-        #if os(iOS)
-        [.apple, .cloud]
-        #else
-        SpeechEngine.allCases
-        #endif
-    }
-    var speechEngine: SpeechEngine {
-        didSet {
-            defaults.set(speechEngine.rawValue, forKey: "suzzme.voice.engine")
-            if speechEngine != oldValue { stopSpeech() }
-        }
-    }
-    var usesDeviceVoiceOnly: Bool {
-        didSet {
-            defaults.set(usesDeviceVoiceOnly, forKey: "suzzme.voice.deviceOnly")
-            if usesDeviceVoiceOnly && speechEngine == .cloud { speechEngine = .apple }
-        }
-    }
-    #if canImport(SuzzmeSpeechKit) && os(macOS)
+    static let voiceName = "Suzzme’s Voice"
+
+    #if canImport(SuzzmeSpeechKit)
     let naturalVoiceAssets = LocalVoiceAssets()
     #endif
     private let localSpeechRenderer: (@Sendable (String) async throws -> Data)?
@@ -58,10 +21,13 @@ final class VoiceSessionController: NSObject {
     private var speechPreparationRevision: UUID?
     private var neuralPlayer: AVAudioPlayer?
     private var neuralProgressTask: Task<Void, Never>?
+    #if canImport(SuzzmeSpeechKit)
+    private var briefingPlayback: BriefingPlayback?
+    #endif
     private(set) var isPreparingSpeech = false
     var naturalVoiceIsReady: Bool {
         if localSpeechRenderer != nil { return true }
-        #if canImport(SuzzmeSpeechKit) && os(macOS)
+        #if canImport(SuzzmeSpeechKit)
         return naturalVoiceAssets.isReady
         #else
         return false
@@ -77,7 +43,6 @@ final class VoiceSessionController: NSObject {
     // Only engine identity and invalidation cross the audio notification queue.
     private nonisolated let engineConfiguration: OSAllocatedUnfairLock<EngineConfiguration>
     private enum MicrophoneInputError: Error { case unavailable, changed }
-    private let synthesizer = AVSpeechSynthesizer()
     private let recognizer = SFSpeechRecognizer()
     private var tapInstalled = false
     #if os(iOS)
@@ -96,7 +61,6 @@ final class VoiceSessionController: NSObject {
     private var lastAudioLevelUpdate: ContinuousClock.Instant?
     private var lastSpeechAudioAt: ContinuousClock.Instant?
     private var recognitionTask: SFSpeechRecognitionTask?
-    private var cloudRecognitionSession: (any SuzzmeStreamingTranscriptionSession)?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var activeSpeechUtteranceID: ObjectIdentifier?
     private struct SpeechSegment {
@@ -106,7 +70,6 @@ final class VoiceSessionController: NSObject {
     }
     private var speechSegments: [ObjectIdentifier: SpeechSegment] = [:]
     private var speechLength = 0
-    private var voiceInventoryRevision = UUID()
     /// Native synthesis lifecycle and word position; this is not audio amplitude.
     private(set) var isSpeaking = false
     private(set) var isPreviewing = false
@@ -114,6 +77,7 @@ final class VoiceSessionController: NSObject {
     /// Presentation identity for this real output, including summary playback
     /// without a conversation request. Voice previews never receive an ID.
     private(set) var speechOutputID: UUID?
+    var hasPendingOrPlayingSpeech: Bool { speechOutputID != nil || isPreparingSpeech || isSpeaking }
     private(set) var partialTranscript = ""
     private(set) var finalTranscript: String?
     private(set) var isListening = false
@@ -129,24 +93,6 @@ final class VoiceSessionController: NSObject {
     private var activeBriefingID: UUID?
     private var transcriptFinalizer = VoiceTranscriptFinalizer()
     private let defaults: UserDefaults
-    var deliveryStyle: DeliveryStyle {
-        didSet { defaults.set(deliveryStyle.rawValue, forKey: "suzzme.voice.delivery") }
-    }
-    private var voiceIdentifier: String {
-        didSet { defaults.set(voiceIdentifier, forKey: "suzzme.voice.identifier") }
-    }
-    static let speechRateRange: ClosedRange<Float> = 0.38...0.62
-    private var storedSpeechRate: Float
-    var speechRate: Float {
-        get { storedSpeechRate }
-        set {
-            storedSpeechRate = newValue.isFinite ? min(max(newValue, Self.speechRateRange.lowerBound), Self.speechRateRange.upperBound) : AVSpeechUtteranceDefaultSpeechRate
-            defaults.set(storedSpeechRate, forKey: "suzzme.voice.rate")
-        }
-    }
-    var automaticallyMatchesLanguage: Bool {
-        didSet { defaults.set(automaticallyMatchesLanguage, forKey: "suzzme.voice.matchesLanguage") }
-    }
     var speaksResponses: Bool {
         didSet {
             defaults.set(speaksResponses, forKey: "suzzme.voice.speaksResponses")
@@ -162,27 +108,11 @@ final class VoiceSessionController: NSObject {
         self.assistant = assistant
         self.defaults = defaults
         self.localSpeechRenderer = localSpeechRenderer
-        let deviceOnly = defaults.object(forKey: "suzzme.voice.deviceOnly") as? Bool ?? true
-        self.usesDeviceVoiceOnly = deviceOnly
-        let storedEngine = defaults.string(forKey: "suzzme.voice.engine").flatMap(SpeechEngine.init(rawValue:)) ?? .apple
-        #if os(iOS)
-        let selectedEngine = storedEngine == .natural ? SpeechEngine.apple : storedEngine
-        #else
-        let selectedEngine = storedEngine
-        #endif
-        self.speechEngine = deviceOnly && selectedEngine == .cloud ? .apple : selectedEngine
-        self.deliveryStyle = defaults.string(forKey: "suzzme.voice.delivery").flatMap(DeliveryStyle.init(rawValue:)) ?? .warm
         let engine = AVAudioEngine()
         self.engine = engine
         self.engineConfiguration = OSAllocatedUnfairLock(initialState: EngineConfiguration(identity: ObjectIdentifier(engine)))
-        self.voiceIdentifier = defaults.string(forKey: "suzzme.voice.identifier") ?? ""
         self.speaksResponses = defaults.object(forKey: "suzzme.voice.speaksResponses") as? Bool ?? true
-        let storedRate = (defaults.object(forKey: "suzzme.voice.rate") as? NSNumber)?.floatValue ?? AVSpeechUtteranceDefaultSpeechRate
-        self.storedSpeechRate = storedRate.isFinite ? min(max(storedRate, Self.speechRateRange.lowerBound), Self.speechRateRange.upperBound) : AVSpeechUtteranceDefaultSpeechRate
-        self.automaticallyMatchesLanguage = defaults.object(forKey: "suzzme.voice.matchesLanguage") as? Bool ?? true
         super.init()
-        synthesizer.delegate = self
-        NotificationCenter.default.addObserver(self, selector: #selector(availableVoicesChanged), name: AVSpeechSynthesizer.availableVoicesDidChangeNotification, object: nil)
         observeEngineConfiguration()
         #if os(iOS)
         NotificationCenter.default.addObserver(self, selector: #selector(handleAudioInterruption(_:)), name: AVAudioSession.interruptionNotification, object: nil)
@@ -190,10 +120,6 @@ final class VoiceSessionController: NSObject {
     }
 
     deinit { NotificationCenter.default.removeObserver(self) }
-
-    @objc nonisolated private func availableVoicesChanged() {
-        Task { @MainActor [weak self] in self?.voiceInventoryRevision = UUID() }
-    }
 
     @objc nonisolated private func handleAudioEngineConfigurationChange(_ notification: Notification) {
         guard let changedEngine = notification.object as? AVAudioEngine else { return }
@@ -308,40 +234,6 @@ final class VoiceSessionController: NSObject {
     var speechPermission: Permission {
         switch SFSpeechRecognizer.authorizationStatus() { case .notDetermined: .notDetermined; case .authorized: .authorized; case .denied: .denied; case .restricted: .restricted; @unknown default: .unavailable }
     }
-    var availableVoices: [AVSpeechSynthesisVoice] {
-        _ = voiceInventoryRevision
-        let installed = AVSpeechSynthesisVoice.speechVoices()
-        var compatible = Self.rankedVoices(from: installed, locale: .current)
-        if let selected = installed.first(where: { $0.identifier == voiceIdentifier }),
-           Self.isOrdinaryVoice(selected), !compatible.contains(where: { $0.identifier == selected.identifier }) {
-            compatible.append(selected)
-        }
-        return compatible
-    }
-    /// Explicit choices survive restart. Missing/download-removed voices fall back
-    /// to the best installed ordinary voice without silently changing the preference.
-    var selectedVoiceIdentifier: String? { resolvedVoice?.identifier }
-    var usesAutomaticVoice: Bool { voiceIdentifier.isEmpty }
-    var explicitVoiceIdentifier: String? { voiceIdentifier.isEmpty ? nil : voiceIdentifier }
-    var voiceSelectionDescription: String {
-        _ = voiceInventoryRevision
-        guard let voice = resolvedVoice else { return "No compatible Apple voice is installed." }
-        if !voiceIdentifier.isEmpty, voice.identifier != voiceIdentifier {
-            return "Your selected voice is no longer installed. Suzzme is using \(voice.name) until it is available again."
-        }
-        return "\(usesAutomaticVoice ? "Automatic uses" : "Selected:") \(voice.name) · \(voice.language) · \(Self.qualityTitle(voice.quality))"
-    }
-    private static func qualityTitle(_ quality: AVSpeechSynthesisVoiceQuality) -> String {
-        switch quality { case .premium: "Premium"; case .enhanced: "Enhanced"; default: "Default" }
-    }
-
-    private var resolvedVoice: AVSpeechSynthesisVoice? {
-        if !voiceIdentifier.isEmpty, let selected = AVSpeechSynthesisVoice(identifier: voiceIdentifier), Self.isOrdinaryVoice(selected) {
-            return selected
-        }
-        return Self.preferredVoice(from: AVSpeechSynthesisVoice.speechVoices(), locale: .current)
-    }
-
     static func preferredVoice(from voices: [AVSpeechSynthesisVoice], locale: Locale) -> AVSpeechSynthesisVoice? {
         rankedVoices(from: voices, locale: locale).first
     }
@@ -398,10 +290,6 @@ final class VoiceSessionController: NSObject {
         pauseToFinishTask?.cancel(); pauseToFinishTask = nil
         self.waitsForRelease = waitsForRelease
         defer { if startingSessionID == sessionID { startingSessionID = nil } }
-        if !usesDeviceVoiceOnly, speechEngine == .cloud {
-            await startCloudRecognition(sessionID: sessionID)
-            return
-        }
         await startDeviceRecognition(sessionID: sessionID)
     }
 
@@ -437,71 +325,6 @@ final class VoiceSessionController: NSObject {
             invalidateEngine(identity: ObjectIdentifier(engine))
             fail("I couldn’t start listening.")
         }
-    }
-
-    private func startCloudRecognition(sessionID: UUID) async {
-        guard await authorizeMicrophone(sessionID: sessionID), ownsStart(sessionID) else { return }
-        guard SuzzmeCloudVoice.isConfigured else { fail(SuzzmeCloudVoiceError.unavailable.localizedDescription); return }
-        let recognitionID = UUID()
-        do {
-            #if os(iOS)
-            let audioSession = AVAudioSession.sharedInstance()
-            try audioSession.setCategory(.record, mode: .measurement, options: [.allowBluetoothHFP])
-            try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
-            captureAudioSessionActive = true
-            #endif
-            try prepareCaptureEngine { _ = try Self.validatedMicrophoneFormat(of: $0.inputNode) }
-            let provider = AssemblyAIStreamingTranscriptionProvider()
-            let session = try await provider.startStreamingSession(keyterms: ["Suzzme"], onTranscriptUpdate: { [weak self] transcript in
-                Task { @MainActor [weak self] in
-                    guard let self, self.sessionID == sessionID, self.recognitionOwnerID == recognitionID else { return }
-                    let changed = self.partialTranscript != transcript
-                    self.partialTranscript = transcript
-                    if changed { self.schedulePauseToFinish(transcript, sessionID: sessionID) }
-                }
-            }, onFinalTranscriptReady: { [weak self] transcript in
-                Task { @MainActor [weak self] in
-                    guard let self, self.sessionID == sessionID, self.recognitionOwnerID == recognitionID else { return }
-                    self.finish(transcript)
-                }
-            }, onError: { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    guard let self, self.sessionID == sessionID, self.recognitionOwnerID == recognitionID else { return }
-                    self.fail("Cloud transcription disconnected. Please try again.")
-                }
-            })
-            guard ownsStart(sessionID) else { session.cancel(); teardown(); return }
-            recognitionOwnerID = recognitionID
-            cloudRecognitionSession = session
-            let format = try Self.validatedMicrophoneFormat(of: engine.inputNode)
-            let tap: AVAudioNodeTapBlock = { [weak self, weak session] buffer, _ in
-                session?.appendAudioBuffer(buffer)
-                let level = Self.normalizedAudioLevel(from: buffer)
-                Task { @MainActor [weak self] in self?.updateAudioLevel(level, sessionID: sessionID, recognitionID: recognitionID) }
-            }
-            engine.inputNode.installTap(onBus: 0, bufferSize: 4096, format: format, block: tap)
-            tapInstalled = true
-            engine.prepare(); try engine.start()
-            guard ownsStart(sessionID) else { teardown(); return }
-            isListening = true
-            assistant.transition(to: .listening)
-        } catch {
-            guard ownsStart(sessionID), !Task.isCancelled else { teardown(); return }
-            recognitionOwnerID = nil
-            cloudRecognitionSession?.cancel()
-            cloudRecognitionSession = nil
-            stopCapture()
-            message = "Suzzme Voice is unavailable. Using on-device speech recognition."
-            await startDeviceRecognition(sessionID: sessionID)
-        }
-    }
-
-    private func authorizeMicrophone(sessionID: UUID) async -> Bool {
-        guard ownsStart(sessionID) else { return false }
-        if microphonePermission == .notDetermined { _ = await AVAudioApplication.requestRecordPermission() }
-        guard ownsStart(sessionID) else { return false }
-        guard microphonePermission == .authorized else { fail("Microphone access is off."); return false }
-        return true
     }
 
     /// Rotate Speech requests while keeping the same audio engine and physical hold.
@@ -684,18 +507,20 @@ final class VoiceSessionController: NSObject {
         guard !waitsForRelease, isListening, !isFinalizing,
               !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         pauseToFinishTask = Task { @MainActor [weak self] in
-            let started = ContinuousClock.now
-            do { try await Task.sleep(for: .seconds(1.8)) } catch { return }
-            while let self, !Task.isCancelled, self.sessionID == sessionID,
-                  self.isListening, !self.isFinalizing, !self.waitsForRelease,
-                  self.partialTranscript == transcript {
-                let now = ContinuousClock.now
-                if let lastAudio = self.lastSpeechAudioAt, now - lastAudio < .milliseconds(700),
-                   now - started < .seconds(4) {
-                    do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            let clock = ContinuousClock()
+            let pause = Duration.seconds(2)
+            var deadline = clock.now.advanced(by: pause)
+            while !Task.isCancelled {
+                do { try await clock.sleep(until: deadline) } catch { return }
+                guard let self, !Task.isCancelled, self.sessionID == sessionID, self.isListening,
+                      !self.isFinalizing, !self.waitsForRelease, self.partialTranscript == transcript else { return }
+                if let speechDeadline = self.lastSpeechAudioAt?.advanced(by: pause), speechDeadline > clock.now {
+                    deadline = speechDeadline
                     continue
                 }
-                self.stop()
+                // Stable words plus a speech pause are enough to submit without
+                // another manual action or the full explicit-release timeout.
+                self.stop(finalizationDelay: .milliseconds(350))
                 return
             }
         }
@@ -709,28 +534,16 @@ final class VoiceSessionController: NSObject {
     }
 
     func stop() {
+        stop(finalizationDelay: .seconds(2))
+    }
+
+    private func stop(finalizationDelay: Duration) {
         pauseToFinishTask?.cancel(); pauseToFinishTask = nil
         // Releasing during permissions also closes a start that has not yet
         // entered its async body. It cannot start the microphone afterward.
         allowsSessionStart = false
         startingSessionID = nil
         guard !isFinalizing, !transcriptFinalizer.hasFinalized else { return }
-        if let cloudRecognitionSession {
-            guard isListening else { return }
-            stopCapture()
-            isFinalizing = true
-            assistant.transition(to: .transcribing)
-            cloudRecognitionSession.requestFinalTranscript()
-            let ownerID = sessionID
-            finalizationTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .seconds(3))
-                guard let self, self.sessionID == ownerID, self.isFinalizing else { return }
-                let candidate = self.partialTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-                if candidate.isEmpty { self.fail("I couldn’t hear anything. Please try again.") }
-                else { self.finish(candidate) }
-            }
-            return
-        }
         guard isListening, request != nil, let recognitionID = recognitionOwnerID else {
             fail("I couldn’t hear anything. Please try again.")
             return
@@ -741,13 +554,13 @@ final class VoiceSessionController: NSObject {
         assistant.transition(to: .transcribing)
         request?.endAudio()
         let ownerID = sessionID
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        let deadline = ContinuousClock.now.advanced(by: finalizationDelay)
         finalizationTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
             guard let self, !Task.isCancelled, self.sessionID == ownerID,
                   self.recognitionOwnerID == recognitionID, self.isFinalizing else { return }
-            // The explicit Done/release is the user's signal that this partial
-            // is complete enough to send if Speech never emits its final result.
+            // Explicit release or a stable speech pause allows a bounded partial
+            // fallback if Speech never emits its final result.
             if let candidate = self.finalizationCandidate { self.finish(candidate) }
             else { self.fail("I couldn’t hear anything. Please try again.") }
         }
@@ -773,12 +586,20 @@ final class VoiceSessionController: NSObject {
         stopSpeech(interruptBriefing: true)
         guard !spoken.isEmpty else { finishReadableResponse(then: state); return }
         stateAfterSpeech = state
-        // Consequential confirmations retain neutral delivery and every word.
-        startSpeechOutput(spoken, preview: false, useNatural: state != .awaitingConfirmation,
-            style: state == .awaitingConfirmation ? .natural : deliveryStyle)
+        // Reuse the owned streaming player so replies can become audible
+        // before the full answer has been synthesized. Confirmation stays atomic.
+        startSpeechOutput(spoken, preview: false, confirmation: state == .awaitingConfirmation,
+                          streamBriefing: state != .awaitingConfirmation)
     }
 
-    func speakBriefing(_ text: String, id: UUID) {
+    func warmUpBriefingVoice() async {
+        #if canImport(SuzzmeSpeechKit)
+        guard speaksResponses, naturalVoiceAssets.isReady else { return }
+        await LocalSpeechRenderer.shared.warmUp()
+        #endif
+    }
+
+    func speakBriefing(_ text: String, id: UUID? = nil) {
         guard speaksResponses, canStartSpeech else { return }
         // Explicit “read summary” preserves the complete factual narration.
         let spoken = Self.speechText(text)
@@ -786,7 +607,7 @@ final class VoiceSessionController: NSObject {
         guard !spoken.isEmpty else { finishReadableResponse(then: .success); return }
         activeBriefingID = id
         stateAfterSpeech = .success
-        startSpeechOutput(spoken, preview: false, useNatural: true, style: deliveryStyle)
+        startSpeechOutput(spoken, preview: false, streamBriefing: true)
     }
 
     private func finishReadableResponse(then state: SuzzmeAssistantState) {
@@ -808,6 +629,9 @@ final class VoiceSessionController: NSObject {
         neuralTask = nil
         neuralProgressTask?.cancel()
         neuralProgressTask = nil
+        #if canImport(SuzzmeSpeechKit)
+        stopBriefingPlayback()
+        #endif
         neuralPlayer?.stop()
         neuralPlayer = nil
         isPreparingSpeech = false
@@ -817,8 +641,6 @@ final class VoiceSessionController: NSObject {
         isSpeaking = false
         isPreviewing = false
         speechProgress = 0
-        // Cancel the native queue even before its first didStart callback.
-        synthesizer.stopSpeaking(at: .immediate)
         if assistant.state == .speaking || ownsPreparation {
             assistant.transition(to: stateAfterSpeech == .awaitingConfirmation ? .awaitingConfirmation : .idle)
         }
@@ -832,141 +654,61 @@ final class VoiceSessionController: NSObject {
         interruptedBriefingID = nil
     }
 
-    func selectVoice(_ voice: AVSpeechSynthesisVoice) {
-        guard Self.isOrdinaryVoice(voice), AVSpeechSynthesisVoice.speechVoices().contains(where: { $0.identifier == voice.identifier }) else { return }
-        voiceIdentifier = voice.identifier
-    }
-    func selectAutomaticVoice() { voiceIdentifier = "" }
-
-    func preview(_ voice: AVSpeechSynthesisVoice) {
-        startPreview(Self.previewText(language: voice.language), voice: voice)
-    }
-
-    func previewSelectedVoice() {
-        if !usesDeviceVoiceOnly, speechEngine == .cloud, canStartSpeech {
-            stopSpeech()
-            startSpeechOutput(Self.previewText(language: "en"), preview: true, useNatural: false)
-        } else if speechEngine == .natural, naturalVoiceIsReady, canStartSpeech {
-            stopSpeech()
-            startSpeechOutput(Self.previewText(language: "en"), preview: true, useNatural: true)
-        } else if let voice = resolvedVoice { preview(voice) }
-    }
-
-    #if DEBUG
-    static let auditionText = "Good morning. You have one important thing today. Your next class is at ten thirty, and you have two unfinished reminders."
-    func audition(_ voice: AVSpeechSynthesisVoice) { startPreview(Self.auditionText, voice: voice) }
-    #endif
-
-    private func startPreview(_ text: String, voice: AVSpeechSynthesisVoice) {
-        // A preview owns its queue but never becomes an assistant response.
-        guard canStartSpeech, Self.isOrdinaryVoice(voice) else { return }
+    func previewVoice() {
+        guard canStartSpeech else { return }
         stopSpeech()
-        guard prepareSpeechOutput() else { return }
-        isPreviewing = true
-        enqueueSpeech(Self.speechText(text), voice: voice, preview: true)
+        startSpeechOutput(Self.previewText(language: "en"), preview: true)
     }
 
     /// Generation and playback retain the same controller and cancellation
     /// owner as native speech. Late buffers never revive a retired request.
-    private func startSpeechOutput(_ text: String, preview: Bool, useNatural: Bool, style: DeliveryStyle? = nil) {
+    private func startSpeechOutput(_ text: String, preview: Bool, confirmation: Bool = false, streamBriefing: Bool = false) {
         speechOutputID = preview ? nil : UUID()
         // A response owns its preparation presentation until audible playback
         // begins. Cancelling it may settle that exact phase, never a newer one.
         speechPreparationRevision = preview ? nil : assistant.revision
-        if !usesDeviceVoiceOnly, speechEngine == .cloud {
-            startCloudSpeech(text, preview: preview, style: style)
+        message = nil
+        guard naturalVoiceIsReady, preview || Self.isEnglishSpeech(text, fallbackIsEnglish: true) else {
+            finishUnavailableSpeech(preview: preview, message: naturalVoiceIsReady
+                ? "Suzzme’s Voice reads English. You can still read this response."
+                : "Suzzme’s Voice is unavailable. You can still read this response.")
             return
         }
-        let selectedVoice = resolvedVoice(for: text)
-        let language = selectedVoice?.language.split(separator: "-").first
-        if useNatural, speechEngine == .natural, naturalVoiceIsReady,
-           preview || (language == "en" && Self.isEnglishSpeech(text)) {
-            let id = UUID()
-            neuralOwnerID = id
-            isPreparingSpeech = true
-            isPreviewing = preview
-            message = nil
-            let renderer = localSpeechRenderer
-            neuralTask = Task { @MainActor [weak self] in
-                do {
-                    let data: Data
-                    if let renderer { data = try await renderer(text) }
-                    else {
-                        #if canImport(SuzzmeSpeechKit) && os(macOS)
-                        data = try await LocalSpeechRenderer.shared.render(text)
-                        #else
-                        throw CancellationError()
-                        #endif
-                    }
-                    guard let self, self.neuralOwnerID == id, !Task.isCancelled else { return }
-                    guard preview || self.speaksResponses, self.canStartSpeech else { self.stopSpeech(); return }
-                    guard self.prepareSpeechOutput() else {
-                        self.stopSpeech()
-                        if !preview { self.finishReadableResponse(then: self.stateAfterSpeech) }
-                        return
-                    }
-                    let player = try AVAudioPlayer(data: data)
-                    player.delegate = self
-                    player.enableRate = true
-                    let scale: Float = self.deliveryStyle == .calm ? 0.95 : 1
-                    player.rate = min(max(self.speechRate / AVSpeechUtteranceDefaultSpeechRate * scale, 0.75), 1.25)
-                    self.neuralPlayer = player
-                    guard player.play() else { throw NSError(domain: "Suzzme.LocalSpeech", code: 1) }
-                    self.isPreparingSpeech = false
-                    self.speechPreparationRevision = nil
-                    self.isSpeaking = !preview
-                    if !preview { self.assistant.transition(to: .speaking) }
-                    self.neuralProgressTask = Task { @MainActor [weak self] in
-                        while !Task.isCancelled {
-                            guard let self, self.neuralOwnerID == id, let player = self.neuralPlayer else { return }
-                            // Playback time is measured, never treated as amplitude.
-                            self.speechProgress = player.duration > 0 ? min(player.currentTime / player.duration, 1) : 0
-                            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-                        }
-                    }
-                } catch {
-                    guard let self, self.neuralOwnerID == id, !Task.isCancelled else { return }
-                    self.neuralOwnerID = nil
-                    self.neuralTask = nil
-                    self.neuralPlayer = nil
-                    self.isPreparingSpeech = false
-                    self.message = "Natural voice is unavailable. Using your Apple voice."
-                    guard preview || self.speaksResponses, self.canStartSpeech else {
-                        self.stopSpeech()
-                        return
-                    }
-                    guard self.prepareSpeechOutput() else {
-                        self.stopSpeech()
-                        if !preview { self.finishReadableResponse(then: self.stateAfterSpeech) }
-                        return
-                    }
-                    self.enqueueSpeech(text, voice: selectedVoice, preview: preview, style: style)
-                }
-            }
-        } else if prepareSpeechOutput() {
-            enqueueSpeech(text, voice: selectedVoice, preview: preview, style: style)
-        } else {
-            stopSpeech()
-            if !preview { finishReadableResponse(then: stateAfterSpeech) }
+        #if canImport(SuzzmeSpeechKit)
+        if streamBriefing, localSpeechRenderer == nil {
+            startBriefingPlayback(text)
+            return
         }
-    }
-
-    private func startCloudSpeech(_ text: String, preview: Bool, style: DeliveryStyle?) {
+        #endif
+        let narration = confirmation ? text : Self.conversationalSpeech(text)
         let id = UUID()
         neuralOwnerID = id
         isPreparingSpeech = true
         isPreviewing = preview
-        message = nil
+        let renderer = localSpeechRenderer
         neuralTask = Task { @MainActor [weak self] in
             do {
-                let data = try await SuzzmeCloudVoice.speech(text)
+                let data: Data
+                if let renderer {
+                    data = try await renderer(narration)
+                } else {
+                    #if canImport(SuzzmeSpeechKit)
+                    data = try await LocalSpeechRenderer.shared.render(narration)
+                    #else
+                    throw CancellationError()
+                    #endif
+                }
                 guard let self, self.neuralOwnerID == id, !Task.isCancelled else { return }
                 guard preview || self.speaksResponses, self.canStartSpeech else { self.stopSpeech(); return }
-                guard self.prepareSpeechOutput() else { throw SuzzmeCloudVoiceError.unavailable }
+                guard self.prepareSpeechOutput() else {
+                    self.stopSpeech()
+                    if !preview { self.finishReadableResponse(then: self.stateAfterSpeech) }
+                    return
+                }
                 let player = try AVAudioPlayer(data: data)
                 player.delegate = self
                 self.neuralPlayer = player
-                guard player.play() else { throw SuzzmeCloudVoiceError.invalidResponse }
+                guard player.play() else { throw NSError(domain: "Suzzme.LocalSpeech", code: 1) }
                 self.isPreparingSpeech = false
                 self.speechPreparationRevision = nil
                 self.isSpeaking = !preview
@@ -974,40 +716,144 @@ final class VoiceSessionController: NSObject {
                 self.neuralProgressTask = Task { @MainActor [weak self] in
                     while !Task.isCancelled {
                         guard let self, self.neuralOwnerID == id, let player = self.neuralPlayer else { return }
+                        // Playback time is measured, never treated as amplitude.
                         self.speechProgress = player.duration > 0 ? min(player.currentTime / player.duration, 1) : 0
                         do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
                     }
                 }
             } catch {
                 guard let self, self.neuralOwnerID == id, !Task.isCancelled else { return }
-                // Keep this response's briefing and presentation ownership while
-                // handing playback to the device voice. A cancelled cloud task
-                // must never enqueue a late fallback.
-                self.neuralOwnerID = nil
-                self.neuralTask = nil
-                self.neuralPlayer?.stop()
-                self.neuralPlayer = nil
-                self.isPreparingSpeech = false
-                guard preview || self.speaksResponses, self.canStartSpeech else {
-                    self.stopSpeech()
-                    return
-                }
-                self.message = "Suzzme Voice is unavailable. Using your Apple voice."
-                guard self.prepareSpeechOutput() else {
-                    self.stopSpeech()
-                    if !preview { self.finishReadableResponse(then: self.stateAfterSpeech) }
-                    return
-                }
-                self.enqueueSpeech(text, voice: self.resolvedVoice(for: text), preview: preview, style: style)
+                self.finishUnavailableSpeech(preview: preview,
+                    message: "Suzzme’s Voice is temporarily unavailable. You can still read this response.")
             }
         }
     }
 
-    private static func isEnglishSpeech(_ text: String) -> Bool {
-        guard text.count >= 20 else { return true }
+    private func finishUnavailableSpeech(preview: Bool, message: String) {
+        let ownsPresentation = speechPreparationRevision == assistant.revision || isSpeaking
+        let nextState = stateAfterSpeech
+        stopSpeech()
+        self.message = message
+        if !preview, ownsPresentation { finishReadableResponse(then: nextState) }
+    }
+
+    #if canImport(SuzzmeSpeechKit)
+    @MainActor
+    private final class BriefingPlayback {
+        let engine = AVAudioEngine()
+        let player = AVAudioPlayerNode()
+        let format: AVAudioFormat
+        var queued = 0
+        var started = false
+        var finishedRendering = false
+
+        init?(sampleRate: Double) {
+            guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1) else { return nil }
+            self.format = format
+            engine.attach(player)
+            engine.connect(player, to: engine.mainMixerNode, format: format)
+        }
+
+        func stop() {
+            player.stop()
+            engine.stop()
+        }
+    }
+
+    private func startBriefingPlayback(_ text: String) {
+        let id = UUID()
+        neuralOwnerID = id
+        isPreparingSpeech = true
+        neuralTask = Task { @MainActor [weak self] in
+            do {
+                try await LocalSpeechRenderer.shared.streamBriefing(Self.conversationalSpeech(text)) { [weak self] samples, progress in
+                    guard let self, self.neuralOwnerID == id, self.speaksResponses, self.canStartSpeech else {
+                        throw CancellationError()
+                    }
+                    try self.queueBriefingFrame(samples, progress: progress, id: id)
+                }
+                guard let self, self.neuralOwnerID == id else { return }
+                guard let playback = self.briefingPlayback else { throw BriefingPlaybackError.noAudio }
+                playback.finishedRendering = true
+                if playback.queued == 0 {
+                    self.finishBriefingPlayback()
+                } else {
+                    try self.beginBriefingPlaybackIfReady(playback)
+                }
+            } catch {
+                guard let self, self.neuralOwnerID == id, !Task.isCancelled else { return }
+                self.finishUnavailableSpeech(preview: false,
+                    message: "Suzzme’s Voice is temporarily unavailable. You can still read the response.")
+            }
+        }
+    }
+
+    private enum BriefingPlaybackError: Error { case noAudio }
+
+    private func queueBriefingFrame(_ samples: [Float], progress: Double, id: UUID) throws {
+        guard !samples.isEmpty else { return }
+        if briefingPlayback == nil {
+            briefingPlayback = BriefingPlayback(sampleRate: Double(PocketTtsConstants.audioSampleRate))
+        }
+        guard let playback = briefingPlayback,
+              let buffer = AVAudioPCMBuffer(pcmFormat: playback.format, frameCapacity: AVAudioFrameCount(samples.count)),
+              let channel = buffer.floatChannelData?[0] else { throw BriefingPlaybackError.noAudio }
+        buffer.frameLength = buffer.frameCapacity
+        samples.withUnsafeBufferPointer { source in
+            if let base = source.baseAddress { channel.update(from: base, count: source.count) }
+        }
+        playback.queued += 1
+        playback.player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.neuralOwnerID == id, let playback = self.briefingPlayback else { return }
+                playback.queued -= 1
+                self.speechProgress = max(self.speechProgress, progress)
+                if playback.queued == 0, playback.finishedRendering { self.finishBriefingPlayback() }
+            }
+        }
+        try beginBriefingPlaybackIfReady(playback)
+    }
+
+    private func beginBriefingPlaybackIfReady(_ playback: BriefingPlayback) throws {
+        // Six 80 ms frames smooth small generation stalls without waiting for
+        // the full narration. Short readouts play as soon as rendering ends.
+        guard !playback.started, playback.queued >= 6 || playback.finishedRendering else { return }
+        guard prepareSpeechOutput() else { throw BriefingPlaybackError.noAudio }
+        try playback.engine.start()
+        playback.player.play()
+        playback.started = true
+        isPreparingSpeech = false
+        speechPreparationRevision = nil
+        isSpeaking = true
+        assistant.transition(to: .speaking)
+    }
+
+    private func stopBriefingPlayback() {
+        let playback = briefingPlayback
+        briefingPlayback = nil
+        playback?.stop()
+    }
+
+    private func finishBriefingPlayback() {
+        neuralOwnerID = nil
+        neuralTask = nil
+        stopBriefingPlayback()
+        completeSpeech(preview: false)
+    }
+    #endif
+
+    private static func isEnglishSpeech(_ text: String, fallbackIsEnglish: Bool) -> Bool {
         let detector = NLLanguageRecognizer()
         detector.processString(text)
-        return detector.dominantLanguage == .english
+        guard let candidate = detector.languageHypotheses(withMaximum: 1).first,
+              candidate.value >= 0.7 else { return fallbackIsEnglish }
+        return candidate.key == .english
+    }
+
+    /// Turn a prose aside into a clause pause without changing its words.
+    /// Spaced dashes are handled separately from hyphenated words and ranges.
+    static func conversationalSpeech(_ text: String) -> String {
+        text.replacingOccurrences(of: #"(?<=\p{L}) [—–] (?=\p{L})"#, with: ", ", options: .regularExpression)
     }
 
     private func completeSpeech(preview: Bool) {
@@ -1027,22 +873,6 @@ final class VoiceSessionController: NSObject {
         else { assistant.complete() }
     }
 
-    private func resolvedVoice(for text: String) -> AVSpeechSynthesisVoice? {
-        if !voiceIdentifier.isEmpty { return resolvedVoice }
-        guard automaticallyMatchesLanguage, text.count >= 20 else { return resolvedVoice }
-        let detector = NLLanguageRecognizer()
-        detector.processString(text)
-        guard let candidate = detector.languageHypotheses(withMaximum: 1).first, candidate.value >= 0.7 else { return resolvedVoice }
-        let detectedLanguage = candidate.key.rawValue
-        let currentLanguage = Locale.current.language.languageCode?.identifier
-        // Recognizing English must not discard the current regional accent.
-        if detectedLanguage == currentLanguage { return resolvedVoice }
-        let preferredLocale = Locale.preferredLanguages.map { Locale(identifier: $0) }.first {
-            $0.language.languageCode?.identifier == detectedLanguage
-        } ?? Locale(identifier: detectedLanguage)
-        return Self.preferredVoice(from: AVSpeechSynthesisVoice.speechVoices(), locale: preferredLocale) ?? resolvedVoice
-    }
-
     private static func previewText(language: String) -> String {
         switch language.split(separator: "-").first {
         case "hi": "नमस्ते, मैं सुज़मी हूँ। मैं आपकी बात सुनने के लिए तैयार हूँ।"
@@ -1051,7 +881,7 @@ final class VoiceSessionController: NSObject {
         case "de": "Hallo, ich bin Suzzme. Ich bin bereit, wenn du mich brauchst."
         case "ja": "こんにちは、Suzzmeです。いつでもお話しください。"
         case "zh": "你好，我是Suzzme。你需要的时候，我就在这里。"
-        default: "Hi, I’m Suzzme. Take your time — we can work through this together. What would you like to do next?"
+        default: "Hey, I’m Suzzme. Your morning looks pretty open, so you’ve got a little room to breathe. Want to use that time to get a head start, or take it easy?"
         }
     }
 
@@ -1138,35 +968,12 @@ final class VoiceSessionController: NSObject {
         return chunks
     }
 
-    private func enqueueSpeech(_ text: String, voice: AVSpeechSynthesisVoice?, preview: Bool, style: DeliveryStyle? = nil) {
-        let chunks = Self.speechChunks(text)
-        speechLength = chunks.reduce(0) { $0 + $1.utf16.count }
-        var offset = 0
-        for (index, chunk) in chunks.enumerated() {
-            let utterance = configuredUtterance(chunk, voice: voice, style: style,
-                isFinalPhrase: index == chunks.count - 1)
-            let id = ObjectIdentifier(utterance)
-            speechSegments[id] = SpeechSegment(offset: offset, length: chunk.utf16.count, isPreview: preview)
-            offset += chunk.utf16.count
-            if activeSpeechUtteranceID == nil { activeSpeechUtteranceID = id }
-            synthesizer.speak(utterance)
-        }
-    }
-
-    private func configuredUtterance(_ text: String, voice: AVSpeechSynthesisVoice?, style: DeliveryStyle? = nil, isFinalPhrase: Bool = true) -> AVSpeechUtterance {
+    private func configuredUtterance(_ text: String, voice: AVSpeechSynthesisVoice?, confirmation: Bool = false, isFinalPhrase: Bool = true) -> AVSpeechUtterance {
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = voice
-        // Keep Apple's pronunciation and punctuation-driven intonation. Small
-        // changes suit ordinary installed voices without a theatrical effect.
-        let delivery = style ?? deliveryStyle
-        let rateScale: Float = switch delivery { case .warm: 0.95; case .calm: 0.92; case .natural: 1 }
-        utterance.rate = min(max(speechRate * rateScale, Self.speechRateRange.lowerBound), Self.speechRateRange.upperBound)
-        utterance.pitchMultiplier = switch delivery { case .warm: 1.02; case .calm: 0.98; case .natural: 1 }
-        if !isFinalPhrase {
-            utterance.postUtteranceDelay = switch delivery { case .warm: 0.08; case .calm: 0.14; case .natural: 0 }
-        }
-        // No SSML or rewritten facts: word-progress ranges still map to the
-        // displayed answer, and stop/barge-in owns the same native queue.
+        // Let the installed voice handle intonation. Give longer narration
+        // a little breathing room between chunks.
+        if !confirmation, !isFinalPhrase { utterance.postUtteranceDelay = 0.12 }
         return utterance
     }
 
@@ -1247,8 +1054,6 @@ final class VoiceSessionController: NSObject {
     private func teardown() {
         // Revoke ownership before cancellation can enqueue more callbacks.
         recognitionOwnerID = nil
-        cloudRecognitionSession?.cancel()
-        cloudRecognitionSession = nil
         startingSessionID = nil
         allowsSessionStart = false
         finalizationTask?.cancel(); finalizationTask = nil
@@ -1283,6 +1088,7 @@ extension VoiceSessionController: AVSpeechSynthesizerDelegate {
         Task { @MainActor [weak self] in
             guard let self, let segment = self.speechSegments[id] else { return }
             self.speechPreparationRevision = nil
+            self.isPreparingSpeech = false
             self.activeSpeechUtteranceID = id
             self.isPreviewing = segment.isPreview
             self.isSpeaking = !segment.isPreview

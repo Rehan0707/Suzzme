@@ -2,7 +2,7 @@ import Foundation
 import SQLite3
 
 /// Bounded SQLite read utilities for local on-device database sources (Notes, Messages, WhatsApp).
-/// Live databases are open by macOS system processes in WAL mode, so we never query them in place:
+/// For sources that need a private snapshot,
 /// a snapshot copy of the DB and its `-wal` / `-shm` siblings is made in a private temp directory (0o700),
 /// read into memory, and deleted immediately so plaintext user data does not linger on disk.
 nonisolated enum SuzzmeSQLiteDB {
@@ -61,13 +61,13 @@ nonisolated enum SuzzmeSQLiteDB {
     }
 }
 
-/// Lightweight SQLite reader for querying copied local snapshots.
+/// Live sources must opt into read-only mode. Only private snapshots may replay a WAL with writes.
 nonisolated final class SuzzmeSQLiteReader {
     private var db: OpaquePointer?
 
-    init(path: String) throws {
+    init(path: String, readOnly: Bool = false) throws {
         // Open read-write on the temporary copy to allow WAL replay if needed
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
+        let flags = readOnly ? SQLITE_OPEN_READONLY : (SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE)
         guard sqlite3_open_v2(path, &db, flags, nil) == SQLITE_OK else {
             let msg = db.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown error"
             sqlite3_close(db)

@@ -20,33 +20,14 @@ struct WhatsAppExtractedInsight: Sendable, Equatable {
 /// requests, commitments, and mentioned meeting times while strictly preserving attribution.
 enum WhatsAppMessageParser {
 
-    /// Imperative phrases indicating someone asked for something or gave an action item.
-    private static let requestTriggers: [String] = [
-        "can you", "could you", "please", "make sure", "don't forget",
-        "do check", "send me", "share the", "review the", "submit the",
-        "ping me", "let me know", "call me", "look into", "check this",
-        "follow up", "update me"
-    ]
-
-    /// Phrases indicating the speaker made a promise or commitment.
-    private static let promiseTriggers: [String] = [
-        "i will", "i'll", "will do", "will send", "working on it",
-        "on it", "sending now", "will check", "sharing shortly"
-    ]
-
-    /// Phrases indicating a scheduled call or meeting.
-    private static let meetingTriggers: [String] = [
-        "let's meet", "lets meet", "quick sync", "sync call", "zoom at",
-        "call at", "meet at", "catch up at", "google meet", "huddle at"
-    ]
-
     /// Extracts actionable insights from a formatted WhatsApp conversation transcript.
     /// Format expected: `Speaker: Message text`
     static func extractInsights(
         chatName: String,
         text: String,
         referenceDate: Date = .now,
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        outgoing: Bool? = nil
     ) -> [WhatsAppExtractedInsight] {
         var insights: [WhatsAppExtractedInsight] = []
         let lines = text.components(separatedBy: .newlines)
@@ -59,13 +40,14 @@ enum WhatsAppMessageParser {
             let speaker = String(line[..<colonIndex]).trimmingCharacters(in: .whitespaces)
             let rawMessage = String(line[line.index(after: colonIndex)...]).trimmingCharacters(in: .whitespaces)
             guard !speaker.isEmpty, !rawMessage.isEmpty else { continue }
-            let lowerMessage = rawMessage.lowercased()
+            let sent = outgoing ?? (speaker.caseInsensitiveCompare("You") == .orderedSame)
+            let cue = ConversationCue.detect(rawMessage, outgoing: sent)
 
             // 1. Check for Meeting / Call Mentions
-            if let meetingTrigger = meetingTriggers.first(where: { lowerMessage.contains($0) }) {
+            if cue == .meeting {
                 let time = extractTime(from: rawMessage, referenceDate: referenceDate, calendar: calendar)
-                let contactName = speaker == "You" ? chatName : speaker
-                let title = "WhatsApp · Call with \(contactName)"
+                let contactName = sent ? chatName : speaker
+                let title = "WhatsApp · Possible meeting with \(contactName): \(rawMessage.prefix(140))"
                 let detail = String(rawMessage.prefix(180))
                 insights.append(WhatsAppExtractedInsight(
                     kind: .meeting(time: time, participants: contactName),
@@ -78,10 +60,10 @@ enum WhatsAppMessageParser {
             }
 
             // 2. Check for Promises made by "You"
-            if speaker.caseInsensitiveCompare("You") == .orderedSame {
-                if let _ = promiseTriggers.first(where: { lowerMessage.contains($0) }) {
+            if sent {
+                if cue == .promise {
                     let cleaned = cleanActionText(rawMessage)
-                    let title = "WhatsApp · You promised \(chatName): \(cleaned)"
+                    let title = "WhatsApp · Possible commitment to \(chatName): \(cleaned)"
                     insights.append(WhatsAppExtractedInsight(
                         kind: .promise(speaker: "You"),
                         title: String(title.prefix(200)),
@@ -94,8 +76,8 @@ enum WhatsAppMessageParser {
             }
 
             // 3. Check for Requests made by the other contact
-            if speaker.caseInsensitiveCompare("You") != .orderedSame {
-                if let _ = requestTriggers.first(where: { lowerMessage.contains($0) }) {
+            if !sent {
+                if cue == .request {
                     let cleaned = cleanActionText(rawMessage)
                     let title = "WhatsApp · \(speaker) requested: \(cleaned)"
                     insights.append(WhatsAppExtractedInsight(
@@ -129,32 +111,21 @@ enum WhatsAppMessageParser {
 
     /// Extracts approximate time from message strings like "at 4 PM", "at 3:30", "at 11am".
     private static func extractTime(from text: String, referenceDate: Date, calendar: Calendar) -> Date? {
+        // Avoid guessing AM/PM or silently resolving a weekday to today.
         let lower = text.lowercased()
-        // Simple regex-free scanner for "at H(:M)? (am|pm)?"
-        guard let atIndex = lower.range(of: " at ")?.upperBound else { return nil }
-        let afterAt = String(lower[atIndex...]).trimmingCharacters(in: .whitespaces)
-        let tokens = afterAt.components(separatedBy: .whitespaces)
-        guard let firstToken = tokens.first else { return nil }
-
-        var isPM = tokens.contains("pm") || firstToken.hasSuffix("pm")
-        let isAM = tokens.contains("am") || firstToken.hasSuffix("am")
-        var timeDigits = firstToken.replacingOccurrences(of: "am", with: "").replacingOccurrences(of: "pm", with: "")
-
-        let parts = timeDigits.split(separator: ":")
-        guard let hourInt = Int(parts[0]), hourInt >= 1 && hourInt <= 12 else { return nil }
-        let minuteInt = parts.count > 1 ? (Int(parts[1]) ?? 0) : 0
-
-        // Default to PM if afternoon/evening or if not specified and hour < 8
-        if !isAM && !isPM {
-            isPM = hourInt < 9
-        }
-
-        var hour = hourInt
-        if isPM && hour < 12 { hour += 12 }
-        if isAM && hour == 12 { hour = 0 }
-
-        return calendar.date(bySettingHour: hour, minute: minuteInt, second: 0, of: referenceDate)
+        guard let match = lower.firstMatch(of: /\b(today|tomorrow|sunday|monday|tuesday|wednesday|thursday|friday|saturday)\s+at\s+(1[0-2]|0?[1-9])(?::([0-5][0-9]))?\s*(am|pm)\b/),
+              let hour = Int(match.2) else { return nil }
+        let days = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
+        let offset: Int
+        if let index = days.firstIndex(of: String(match.1)) {
+            offset = (index + 1 - calendar.component(.weekday, from: referenceDate) + 7) % 7
+        } else { offset = match.1 == "tomorrow" ? 1 : 0 }
+        guard let day = calendar.date(byAdding: .day, value: offset, to: referenceDate),
+              let date = calendar.date(bySettingHour: hour % 12 + (match.4 == "pm" ? 12 : 0),
+                                       minute: match.3.flatMap { Int($0) } ?? 0, second: 0, of: day,
+                                       matchingPolicy: .strict),
+              calendar.isDate(date, inSameDayAs: day), date >= referenceDate else { return nil }
+        return date
     }
 }
 #endif
-

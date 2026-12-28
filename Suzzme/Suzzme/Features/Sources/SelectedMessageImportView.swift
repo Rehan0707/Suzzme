@@ -15,7 +15,7 @@ struct SelectedMessageImportView: View {
     private var canSummarize: Bool { !selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && selectedText.count <= 24_000 }
 
     private var importedMessageCount: Int {
-        environment.informationEvents.filter { $0.source == .messages }.count
+        environment.informationEvents.filter { $0.source == .messages && $0.externalID.hasPrefix("selected-message:") }.count
     }
 
     var body: some View {

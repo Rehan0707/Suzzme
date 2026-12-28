@@ -150,6 +150,21 @@ struct Step12PresenceChecks {
             controller?.pointerMoved(to: outside)
             controller?.pointerMoved(to: entry)
             check(panels().first?.isVisible == true, "leaving and re-entering restores the same panel")
+            let answerID = UUID()
+            controller?.update(state: .idle, theme: .suzzmePurple, animation: .minimal,
+                               response: "Test answer", interactionID: answerID, onCancel: {}, onInvoke: {})
+            controller?.hideCurrentPresentation()
+            controller?.pointerMoved(to: outside)
+            controller?.pointerMoved(to: entry)
+            check(panels().first?.accessibilityLabel() == "Ask Suzzme" && panels().first?.isVisible == true,
+                  "re-entry after a dismissed answer reveals the question field")
+            panels().first?.cancelOperation(nil)
+            check(panels().first?.isVisible == false, "Escape hides the notch launcher")
+            controller?.pointerMoved(to: outside)
+            check(panels().first?.isVisible == false, "pointer exit never replays a dismissed answer")
+            controller?.pointerMoved(to: entry)
+            check(panels().first?.isVisible == true && panels().first?.isKeyWindow == false,
+                  "hover reopens the launcher without taking keyboard focus")
         }
         update(.listening)
         try? await Task.sleep(for: .milliseconds(200))

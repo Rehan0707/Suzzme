@@ -1,4 +1,3 @@
-import AVFoundation
 import SwiftUI
 
 struct SettingsView: View {
@@ -8,11 +7,6 @@ struct SettingsView: View {
     @Environment(AppEnvironment.self) private var environment
     @AppStorage("suzzme.appearance") private var appearancePreference = SuzzmeAppearance.system.rawValue
 
-    private var voiceName: String {
-        if environment.voice.speechEngine == .cloud { return "Suzzme Voice" }
-        if environment.voice.speechEngine == .natural, environment.voice.naturalVoiceIsReady { return "Natural Voice" }
-        return environment.voice.availableVoices.first { $0.identifier == environment.voice.selectedVoiceIdentifier }?.name ?? "System voice"
-    }
     private var summarySchedule: String {
         guard environment.proactivePreferences.dailyBriefingEnabled else { return "Off" }
         let components = DateComponents(hour: environment.proactivePreferences.briefingHour, minute: environment.proactivePreferences.briefingMinute)
@@ -42,9 +36,17 @@ struct SettingsView: View {
 
     private var settingsOverview: some View {
         Form {
+            Section("Account") {
+                NavigationLink { ProfileSettingsView() } label: { SettingsRow(symbol: "person.crop.circle", title: "Profile", detail: "Your name, stored on this device") }
+                #if os(iOS)
+                NavigationLink { MobileMacSetupView() } label: {
+                    SettingsRow(symbol: "desktopcomputer", title: "Account & Mac", detail: "Connect and check your Mac summary")
+                }
+                #endif
+            }
             Section("Companion") {
                 NavigationLink { VoiceSettingsView() } label: {
-                    SettingsRow(symbol: "speaker.wave.2", title: "Voice", detail: environment.voice.speaksResponses ? voiceName : "Spoken responses off")
+                    SettingsRow(symbol: "speaker.wave.2", title: "Voice", detail: environment.voice.speaksResponses ? VoiceSessionController.voiceName : "Spoken responses off")
                 }
                 NavigationLink { PresenceSettingsView() } label: {
                     SettingsRow(symbol: "face.smiling", title: "Presence", detail: "\(SuzzmeMascotAppearance.shared.color.title) companion")
@@ -60,48 +62,66 @@ struct SettingsView: View {
                 NavigationLink { MobileCompanionSummaryView() } label: {
                     SettingsRow(symbol: "sun.horizon", title: "Daily Summary", detail: "Prepared on your Mac")
                 }
+                NavigationLink { MobileMacSourcesView() } label: {
+                    SettingsRow(symbol: "tray.2", title: "Mac Sources", detail: "Sources in your latest shared summary")
+                }
+                NavigationLink { MobileCompanionDeliverySettingsView() } label: {
+                    SettingsRow(symbol: "bell.fill", title: "Summary & urgent updates", detail: "Readouts and Mac summary time")
+                }
                 #else
                 NavigationLink { ProactiveIntelligenceSettingsView() } label: {
                     SettingsRow(symbol: "sun.horizon", title: "Summary schedule", detail: "Daily Summary · \(summarySchedule)")
                 }
+                NavigationLink { LocalModelSettingsView() } label: {
+                    SettingsRow(symbol: "cpu", title: "On-Device Model", detail: "Apple MLX local intelligence")
+                }
+                NavigationLink { IntegrationsView(receivesBrowserSetup: true) } label: {
+                    SettingsRow(symbol: "puzzlepiece.extension", title: "Advanced Integrations",
+                                detail: "Additional apps, accounts, and watched links")
+                }
                 #endif
             }
-            Section("Your information") {
-                #if os(iOS)
-                NavigationLink { MobileMacSetupView() } label: {
-                    SettingsRow(symbol: "desktopcomputer", title: "Account & Mac", detail: "Connect and check your Mac summary")
+            Section("Appearance and accessibility") {
+                Picker(selection: $appearancePreference) {
+                    ForEach(SuzzmeAppearance.allCases) { appearance in Text(appearance.title).tag(appearance.rawValue) }
+                } label: {
+                    Label {
+                        Text("Appearance")
+                    } icon: {
+                        SettingsIcon(symbol: "circle.lefthalf.filled")
+                    }
                 }
-                NavigationLink { MobileMacSourcesView() } label: {
-                    SettingsRow(symbol: "tray.2", title: "Mac Sources", detail: "Sources in your latest shared summary")
+                .accessibilityIdentifier("suzzme-appearance-picker")
+                NavigationLink { CompanionAccessibilityView() } label: {
+                    SettingsRow(symbol: "accessibility", title: "Accessibility", detail: "Motion, transparency, and reading")
+                }
+            }
+            Section("Privacy & permissions") {
+                #if os(macOS)
+                NavigationLink { MacPermissionsHelpView() } label: {
+                    SettingsRow(symbol: "checkmark.shield", title: "Permissions & Help", detail: "Access, startup, and troubleshooting")
                 }
                 #endif
                 NavigationLink { PrivacyView() } label: {
                     SettingsRow(symbol: "lock.shield", title: "Privacy", detail: "On-device processing and controls")
                 }
-                #if os(iOS)
-                NavigationLink { MobileCompanionDeliverySettingsView() } label: {
-                    SettingsRow(symbol: "bell", title: "Summary & urgent updates", detail: "Readouts and Mac summary time")
-                }
-                #else
+                #if os(macOS)
                 NavigationLink { SummaryNotificationsView() } label: {
                     SettingsRow(symbol: "bell", title: "Notifications", detail: environment.summaryNotificationsAuthorized ? "Daily reminders allowed" : "Daily reminders off")
                 }
                 #endif
             }
-            Section("Appearance and accessibility") {
-                Picker("Appearance", selection: $appearancePreference) {
-                    ForEach(SuzzmeAppearance.allCases) { appearance in Text(appearance.title).tag(appearance.rawValue) }
-                }.accessibilityIdentifier("suzzme-appearance-picker")
-                NavigationLink { CompanionAccessibilityView() } label: {
-                    SettingsRow(symbol: "accessibility", title: "Accessibility", detail: "Motion, transparency, and reading")
+            Section("About") {
+                NavigationLink { AboutSuzzmeView() } label: {
+                    SettingsRow(symbol: "info.circle", title: "About Suzzme", detail: "Version and principles")
                 }
-            }
-            Section {
-                NavigationLink { ProfileSettingsView() } label: { SettingsRow(symbol: "person.crop.circle", title: "Profile", detail: "Your name, stored on this device") }
-                NavigationLink { AboutSuzzmeView() } label: { SettingsRow(symbol: "info.circle", title: "About Suzzme", detail: "Version and principles") }
             }
         }
         .suzzmeSettingsForm().navigationTitle("Settings")
+        #if os(iOS)
+        .toolbarBackground(SuzzmeTheme.pageBackground, for: .navigationBar, .tabBar)
+        .toolbarBackground(.visible, for: .navigationBar, .tabBar)
+        #endif
     }
 }
 
@@ -112,10 +132,27 @@ private struct SettingsRow: View {
     var body: some View {
         Label {
             VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.xxs) {
-                Text(title)
-                Text(detail).font(.caption).foregroundStyle(SuzzmeTheme.textSecondary).fixedSize(horizontal: false, vertical: true)
+                Text(title).font(.body.weight(.medium))
+                Text(detail).font(.subheadline).foregroundStyle(SuzzmeTheme.textSecondary).fixedSize(horizontal: false, vertical: true)
             }
-        } icon: { Image(systemName: symbol).foregroundStyle(SuzzmeTheme.textSecondary) }
+            .padding(.vertical, SuzzmeTheme.Spacing.xxs)
+        } icon: { SettingsIcon(symbol: symbol) }
+        .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
+    }
+}
+
+private struct SettingsIcon: View {
+    let symbol: String
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.body.weight(.semibold))
+            .foregroundStyle(SuzzmeTheme.textPrimary)
+            #if os(iOS)
+            .frame(width: SuzzmeTheme.Spacing.extraLarge, height: SuzzmeTheme.Spacing.extraLarge)
+            .background(SuzzmeTheme.controlFill, in: RoundedRectangle(cornerRadius: SuzzmeTheme.Radius.control))
+            #endif
+            .accessibilityHidden(true)
     }
 }
 

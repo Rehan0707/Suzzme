@@ -12,6 +12,7 @@
 		A11000000000000000000001 /* MCP in Frameworks */ = {isa = PBXBuildFile; productRef = A11000000000000000000003 /* MCP */; };
 		A11000000000000000000002 /* Logging in Frameworks */ = {isa = PBXBuildFile; productRef = A11000000000000000000004 /* Logging */; };
 		A21000000000000000000001 /* SuzzmeSpeechKit in Frameworks */ = {isa = PBXBuildFile; productRef = A21000000000000000000003 /* SuzzmeSpeechKit */; };
+		A31000000000000000000001 /* SuzzmeLLMKit in Frameworks */ = {isa = PBXBuildFile; productRef = A31000000000000000000003 /* SuzzmeLLMKit */; platformFilter = macos; };
 		D9000000000000000000000C /* SuzzmePresenceWidget.appex in Embed Presence Extension */ = {isa = PBXBuildFile; fileRef = D90000000000000000000001 /* SuzzmePresenceWidget.appex */; platformFilter = ios; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		E7000000000000000000000C /* SuzzmeShareExtension.appex in Embed Share Extension */ = {isa = PBXBuildFile; fileRef = E70000000000000000000001 /* SuzzmeShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		E70000000000000000000010 /* Suzzme/DesignSystem/Components/SuzzmeMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7000000000000000000000F /* Suzzme/DesignSystem/Components/SuzzmeMark.swift */; };
@@ -65,9 +66,24 @@
 		E7000000000000000000000F /* Suzzme/DesignSystem/Components/SuzzmeMark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Suzzme/DesignSystem/Components/SuzzmeMark.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		A40000000000000000000001 /* Exceptions for "Suzzme" folder in "Suzzme" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			platformFiltersByRelativePath = {
+				Resources/ff.mp3 = (
+					macos,
+				);
+			};
+			target = 5D4622D430596019005D015B /* Suzzme */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		5D4622D730596019005D015B /* Suzzme */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				A40000000000000000000001 /* Exceptions for "Suzzme" folder in "Suzzme" target */,
+			);
 			path = Suzzme;
 			sourceTree = "<group>";
 		};
@@ -99,6 +115,7 @@
 			files = (
 				E80000000000000000000001 /* SuzzmeWatchedTransport in Frameworks */,
 				A21000000000000000000001 /* SuzzmeSpeechKit in Frameworks */,
+				A31000000000000000000001 /* SuzzmeLLMKit in Frameworks */,
 				A11000000000000000000001 /* MCP in Frameworks */,
 				A11000000000000000000002 /* Logging in Frameworks */,
 				A10000000000000000000001 /* GoogleSignIn in Frameworks */,
@@ -161,6 +178,7 @@
 				5D4622D130596019005D015B /* Sources */,
 				5D4622D230596019005D015B /* Frameworks */,
 				5D4622D330596019005D015B /* Resources */,
+				A22000000000000000000001 /* Assemble bundled voice */,
 				B14000000000000000000001 /* Browser native components */,
 				D9000000000000000000000B /* Embed Presence Extension */,
 				E7000000000000000000000B /* Embed Share Extension */,
@@ -180,6 +198,7 @@
 			packageProductDependencies = (
 				E80000000000000000000003 /* SuzzmeWatchedTransport */,
 				A21000000000000000000003 /* SuzzmeSpeechKit */,
+				A31000000000000000000003 /* SuzzmeLLMKit */,
 				A11000000000000000000003 /* MCP */,
 				A11000000000000000000004 /* Logging */,
 				A10000000000000000000003 /* GoogleSignIn */,
@@ -242,6 +261,14 @@
 					5D4622D430596019005D015B = {
 						CreatedOnToolsVersion = 27.0;
 					};
+					D90000000000000000000004 = {
+						CreatedOnToolsVersion = 27.0;
+						ProvisioningStyle = Automatic;
+					};
+					E70000000000000000000004 = {
+						CreatedOnToolsVersion = 27.0;
+						ProvisioningStyle = Automatic;
+					};
 				};
 			};
 			buildConfigurationList = 5D4622D030596019005D015B /* Build configuration list for PBXProject "Suzzme" */;
@@ -256,6 +283,7 @@
 			packageReferences = (
 				E80000000000000000000005 /* XCLocalSwiftPackageReference "Packages/SuzzmeWatchedTransport" */,
 				A21000000000000000000005 /* XCLocalSwiftPackageReference "Packages/SuzzmeSpeechKit" */,
+				A31000000000000000000005 /* XCLocalSwiftPackageReference "Packages/SuzzmeLLMKit" */,
 				A11000000000000000000005 /* XCRemoteSwiftPackageReference "swift-sdk" */,
 				A11000000000000000000006 /* XCRemoteSwiftPackageReference "swift-log" */,
 				A10000000000000000000005 /* XCRemoteSwiftPackageReference "GoogleSignIn-iOS" */,
@@ -292,6 +320,33 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
+		A22000000000000000000001 /* Assemble bundled voice */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			inputPaths = (
+				"$(SRCROOT)/Suzzme/Core/Voice/SuzzmeVoice.bundle/Models/pocket-tts/v2.1/english/cond_prefill.mlmodelc/weights/weight.bin.part-00",
+				"$(SRCROOT)/Suzzme/Core/Voice/SuzzmeVoice.bundle/Models/pocket-tts/v2.1/english/cond_prefill.mlmodelc/weights/weight.bin.part-01",
+			);
+			name = "Assemble bundled voice";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/SuzzmeVoice.bundle/Models/pocket-tts/v2.1/english/cond_prefill.mlmodelc/weights/weight.bin",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/SuzzmeVoice.bundle/Models/pocket-tts/v2.1/english/cond_prefill.mlmodelc/weights/weight.bin.assembling",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/SuzzmeVoice.bundle/Models/pocket-tts/v2.1/english/cond_prefill.mlmodelc/weights/weight.bin.part-00",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/SuzzmeVoice.bundle/Models/pocket-tts/v2.1/english/cond_prefill.mlmodelc/weights/weight.bin.part-01",
+			);
+			shellPath = /bin/sh;
+			shellScript = (
+				"set -eu",
+				"source_weights=\"$SRCROOT/Suzzme/Core/Voice/SuzzmeVoice.bundle/Models/pocket-tts/v2.1/english/cond_prefill.mlmodelc/weights\"",
+				"voice_weights=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/SuzzmeVoice.bundle/Models/pocket-tts/v2.1/english/cond_prefill.mlmodelc/weights\"",
+				"assembled=\"$voice_weights/weight.bin\"",
+				"temporary=\"$assembled.assembling\"",
+				"/bin/cat \"$source_weights/weight.bin.part-00\" \"$source_weights/weight.bin.part-01\" > \"$temporary\"",
+				"[ \"$(/usr/bin/stat -f %z \"$temporary\")\" = 133237248 ]",
+				"/bin/mv -f \"$temporary\" \"$assembled\"",
+				"/bin/rm -f \"$voice_weights/weight.bin.part-00\" \"$voice_weights/weight.bin.part-01\"",
+			);
+		};
 		B14000000000000000000001 /* Browser native components */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
@@ -413,7 +468,9 @@
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
-				SUZZME_SHARE_APP_GROUP = "";
+				"SUZZME_SHARE_APP_GROUP[sdk=iphoneos*]" = "group.rehan.Suzzme.share";
+				"SUZZME_SHARE_APP_GROUP[sdk=iphonesimulator*]" = "group.rehan.Suzzme.share";
+				"SUZZME_SHARE_APP_GROUP[sdk=macosx*]" = "$(DEVELOPMENT_TEAM).group.rehan.Suzzme.share";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 			};
@@ -471,7 +528,9 @@
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
-				SUZZME_SHARE_APP_GROUP = "";
+				"SUZZME_SHARE_APP_GROUP[sdk=iphoneos*]" = "group.rehan.Suzzme.share";
+				"SUZZME_SHARE_APP_GROUP[sdk=iphonesimulator*]" = "group.rehan.Suzzme.share";
+				"SUZZME_SHARE_APP_GROUP[sdk=macosx*]" = "$(DEVELOPMENT_TEAM).group.rehan.Suzzme.share";
 				SWIFT_COMPILATION_MODE = wholemodule;
 			};
 			name = Release;
@@ -485,12 +544,12 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "Suzzme/Suzzme-iOS-Debug.entitlements";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "Suzzme/Suzzme-iOS-Debug.entitlements";
-				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Suzzme/SuzzmeRelease.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = "Suzzme/Suzzme-macOS-Debug.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = VA9D6XP354;
-				ENABLE_APP_SANDBOX = YES;
+				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				"ENABLE_OUTGOING_NETWORK_CONNECTIONS[sdk=macosx*]" = YES;
 				ENABLE_PREVIEWS = YES;
@@ -510,17 +569,15 @@
 				"GOOGLE_OAUTH_REVERSED_CLIENT_ID[sdk=macosx*]" = "$(GOOGLE_MACOS_REVERSED_CLIENT_ID)";
 				INFOPLIST_FILE = GmailOAuthInfo.plist;
 				"INFOPLIST_FILE[sdk=iphone*]" = "SuzzmeCompanion-iOS-Info.plist";
-				INFOPLIST_KEY_NSAppleEventsUsageDescription = "Suzzme checks recent emails in Apple Mail to summarize your day on this Mac.";
+				INFOPLIST_KEY_NSAppleEventsUsageDescription = "Suzzme checks recent Apple Mail messages and unlocked Apple Notes titles and edit times for the sources you enable in Daily Summary.";
 				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "Suzzme reads your schedule to answer questions and summarize your day. Calendar changes require your confirmation.";
 				INFOPLIST_KEY_NSContactsUsageDescription = "Let Suzzme identify contacts you ask about.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Microphone access lets Suzzme hear you when you choose to speak.";
 				INFOPLIST_KEY_NSRemindersFullAccessUsageDescription = "Suzzme reads reminders to help plan your day. Creating, changing, completing, or deleting reminders requires your confirmation.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Speech recognition lets Suzzme understand your spoken requests.";
 				"INFOPLIST_KEY_NSSupportsLiveActivities[sdk=iphone*]" = YES;
-				INFOPLIST_KEY_SuzzmeAppleSignInEnabled = NO;
 				INFOPLIST_KEY_SuzzmePushEnabled = NO;
 				INFOPLIST_KEY_SuzzmePushEnvironment = sandbox;
-				INFOPLIST_KEY_SuzzmeShareAppGroup = "$(SUZZME_SHARE_APP_GROUP)";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]" = YES;
@@ -548,10 +605,10 @@
 				SUPABASE_PUBLISHABLE_KEY = sb_publishable_auxG15PpJ0IobBJNarwvVg_rwRP9Y3m;
 				SUPABASE_URL = "https://xkddrfkdesagugtxuwzu.supabase.co";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUZZME_APPLE_SIGNIN_ENABLED = NO;
 				SUZZME_BROWSER_CONFIG = "$(SRCROOT)/BrowserNativeHost/BrowserBridge.json";
 				SUZZME_BROWSER_OUTPUT_ROOT = "$(DERIVED_FILE_DIR)/InactiveBrowserBridge";
 				"SUZZME_BROWSER_OUTPUT_ROOT[sdk=macosx*]" = "$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)";
-				SUZZME_VOICE_GATEWAY_URL = "https://suzzme-voice.suzzmeai.workers.dev";
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
@@ -575,7 +632,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = VA9D6XP354;
-				ENABLE_APP_SANDBOX = YES;
+				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				"ENABLE_OUTGOING_NETWORK_CONNECTIONS[sdk=macosx*]" = YES;
 				ENABLE_PREVIEWS = YES;
@@ -595,17 +652,15 @@
 				"GOOGLE_OAUTH_REVERSED_CLIENT_ID[sdk=macosx*]" = "$(GOOGLE_MACOS_REVERSED_CLIENT_ID)";
 				INFOPLIST_FILE = GmailOAuthInfo.plist;
 				"INFOPLIST_FILE[sdk=iphone*]" = "SuzzmeCompanion-iOS-Info.plist";
-				INFOPLIST_KEY_NSAppleEventsUsageDescription = "Suzzme checks recent emails in Apple Mail to summarize your day on this Mac.";
+				INFOPLIST_KEY_NSAppleEventsUsageDescription = "Suzzme checks recent Apple Mail messages and unlocked Apple Notes titles and edit times for the sources you enable in Daily Summary.";
 				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "Suzzme reads your schedule to answer questions and summarize your day. Calendar changes require your confirmation.";
 				INFOPLIST_KEY_NSContactsUsageDescription = "Let Suzzme identify contacts you ask about.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Microphone access lets Suzzme hear you when you choose to speak.";
 				INFOPLIST_KEY_NSRemindersFullAccessUsageDescription = "Suzzme reads reminders to help plan your day. Creating, changing, completing, or deleting reminders requires your confirmation.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Speech recognition lets Suzzme understand your spoken requests.";
 				"INFOPLIST_KEY_NSSupportsLiveActivities[sdk=iphone*]" = YES;
-				INFOPLIST_KEY_SuzzmeAppleSignInEnabled = YES;
 				INFOPLIST_KEY_SuzzmePushEnabled = YES;
 				INFOPLIST_KEY_SuzzmePushEnvironment = production;
-				INFOPLIST_KEY_SuzzmeShareAppGroup = "$(SUZZME_SHARE_APP_GROUP)";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]" = YES;
@@ -633,10 +688,10 @@
 				SUPABASE_PUBLISHABLE_KEY = sb_publishable_auxG15PpJ0IobBJNarwvVg_rwRP9Y3m;
 				SUPABASE_URL = "https://xkddrfkdesagugtxuwzu.supabase.co";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUZZME_APPLE_SIGNIN_ENABLED = YES;
 				SUZZME_BROWSER_CONFIG = "$(SRCROOT)/BrowserNativeHost/BrowserBridge.json";
 				SUZZME_BROWSER_OUTPUT_ROOT = "$(DERIVED_FILE_DIR)/InactiveBrowserBridge";
 				"SUZZME_BROWSER_OUTPUT_ROOT[sdk=macosx*]" = "$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)";
-				SUZZME_VOICE_GATEWAY_URL = "https://suzzme-voice.suzzmeai.workers.dev";
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
@@ -649,7 +704,9 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				CODE_SIGN_ENTITLEMENTS = SuzzmePresenceWidget.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = SuzzmePresenceWidget.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "";
+				"CODE_SIGN_IDENTITY[sdk=iphonesimulator*]" = "-";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = VA9D6XP354;
@@ -665,7 +722,7 @@
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = rehan.Suzzme.Presence;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SDKROOT = iphoneos;
+				SDKROOT = auto;
 				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_VERSION = 6.0;
@@ -677,7 +734,9 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				CODE_SIGN_ENTITLEMENTS = SuzzmePresenceWidget.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = SuzzmePresenceWidget.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "";
+				"CODE_SIGN_IDENTITY[sdk=iphonesimulator*]" = "-";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = VA9D6XP354;
@@ -693,7 +752,7 @@
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = rehan.Suzzme.Presence;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SDKROOT = iphoneos;
+				SDKROOT = auto;
 				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_VERSION = 6.0;
@@ -706,16 +765,17 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "SuzzmeShareExtension-iOS.entitlements";
-				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "SuzzmeShareExtension-iOS.entitlements";
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "";
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = "SuzzmeShareExtension-macOS.entitlements";
+				"CODE_SIGN_IDENTITY[sdk=iphonesimulator*]" = "-";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = VA9D6XP354;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "SuzzmeShareExtension-Info.plist";
-				INFOPLIST_KEY_SuzzmeShareAppGroup = "$(SUZZME_SHARE_APP_GROUP)";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -747,16 +807,17 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "SuzzmeShareExtension-iOS.entitlements";
-				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "SuzzmeShareExtension-iOS.entitlements";
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "";
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = "SuzzmeShareExtension-macOS.entitlements";
+				"CODE_SIGN_IDENTITY[sdk=iphonesimulator*]" = "-";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = VA9D6XP354;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "SuzzmeShareExtension-Info.plist";
-				INFOPLIST_KEY_SuzzmeShareAppGroup = "$(SUZZME_SHARE_APP_GROUP)";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -829,6 +890,10 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/SuzzmeWatchedTransport;
 		};
+		A31000000000000000000005 /* XCLocalSwiftPackageReference "Packages/SuzzmeLLMKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/SuzzmeLLMKit;
+		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCRemoteSwiftPackageReference section */
@@ -891,6 +956,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A21000000000000000000005 /* XCLocalSwiftPackageReference "Packages/SuzzmeSpeechKit" */;
 			productName = SuzzmeSpeechKit;
+		};
+		A31000000000000000000003 /* SuzzmeLLMKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A31000000000000000000005 /* XCLocalSwiftPackageReference "Packages/SuzzmeLLMKit" */;
+			productName = SuzzmeLLMKit;
 		};
 		E80000000000000000000003 /* SuzzmeWatchedTransport */ = {
 			isa = XCSwiftPackageProductDependency;

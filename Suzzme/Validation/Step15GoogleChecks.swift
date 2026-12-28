@@ -92,6 +92,104 @@ private actor GoogleOwnerFixture: GoogleIntegrationAuthorizing, GmailAuthorizati
 }
 
 @main @MainActor struct Step15GoogleChecks {
+    private static func calendarSummary(in directory: URL, check: (Bool, String) -> Void) async throws {
+        let start = Calendar.current.startOfDay(for: .now)
+        let now = start.addingTimeInterval(6 * 3600)
+        let formatter = ISO8601DateFormatter()
+        func time(_ hours: Int) -> String { formatter.string(from: now.addingTimeInterval(Double(hours * 3600))) }
+        let reply = GoogleReplyFixture("""
+        {"items":[
+          {"id":"review","summary":"Design review","iCalUID":"one","start":{"dateTime":"\(time(-9))"},"end":{"dateTime":"\(time(-8))"},"updated":"\(time(-120))"},
+          {"id":"future","summary":"Next project","start":{"dateTime":"\(time(2))"},"end":{"dateTime":"\(time(3))"},"updated":"\(time(-1))"},
+          {"id":"noTitle","start":{"dateTime":"\(time(-2))"},"end":{"dateTime":"\(time(-1))"},"updated":"\(time(-48))"},
+          {"id":"cancelled","summary":"Team call","status":"cancelled","updated":"\(time(-1))"}
+        ]}
+        """)
+        let client = GoogleSelectedReadClient(transport: reply)
+        let owner = GoogleOwnerFixture(client: client)
+        let identity = owner.firstIdentity
+        defer { GoogleProviderScopeStore.clearSelection(.googleCalendar, accountID: identity) }
+        let resources = ["calendar": "primary"]
+        try GoogleProviderScopeStore.select(resources, enabled: true, service: .googleCalendar, accountID: identity)
+        let url = try client.endpoint(.googleCalendar, resources: resources, now: now, cursor: nil)
+        let lowerBound = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "timeMin" }?.value
+        check(lowerBound == time(-12), "morning Calendar query covers the previous evening")
+        var eastern = Calendar(identifier: .gregorian)
+        eastern.timeZone = TimeZone(identifier: "America/New_York")!
+        for stamp in ["2026-03-08T12:00:00Z", "2026-11-01T13:00:00Z"] {
+            let scheduled = formatter.date(from: stamp)!
+            let delayedURL = try client.endpoint(.googleCalendar, resources: resources,
+                now: scheduled.addingTimeInterval(7200), cursor: nil, cutoff: scheduled, calendar: eastern)
+            let minimum = URLComponents(url: delayedURL, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "timeMin" }?.value
+            check(minimum == formatter.string(from: scheduled.addingTimeInterval(-43200)),
+                  "Calendar gets twelve elapsed hours across clock change \(stamp)")
+        }
+        let google = GoogleConnectedInformationSource(account: owner, client: client)
+        let delayedHTTP = GoogleHTTPFixture(now: now)
+        let delayedGoogle = GoogleConnectedInformationSource(account: owner, client: .init(transport: delayedHTTP))
+        let delayed = IntegrationInformationSource(gateway: IntegrationGateway(store: IntegrationStore(fileURL: directory.appendingPathComponent("delayed.json")), google: owner), supplementals: [delayedGoogle])
+        _ = try await delayed.fetchForBriefing(now: now.addingTimeInterval(7200), checkpoint: nil, cutoff: now, calendar: .current)
+        let request = await delayedHTTP.requests.first!
+        let bound = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "timeMin" }?.value
+        check(bound == time(-12), "delayed connected-app reads use scheduled cutoff through Google transport")
+        check(GoogleProviderScopeStore.selection(.googleCalendar, accountID: identity)?.lastSuccess == now.addingTimeInterval(7200), "delayed read records actual check time")
+        let gateway = IntegrationGateway(store: IntegrationStore(fileURL: directory.appendingPathComponent("calendar-accounts.json")), google: owner)
+        let connected = IntegrationInformationSource(gateway: gateway, supplementals: [google])
+        let native = GoogleNativeFixture(observation: .init(externalID: "native", title: "Design review", entities: ["ical:one"],
+            modifiedAt: now.addingTimeInterval(-120 * 3600), effectiveAt: now.addingTimeInterval(-9 * 3600),
+            effectiveUntil: now.addingTimeInterval(-8 * 3600), isAllDay: false))
+        let container = try ModelContainer(for: StoredInformationEvent.self, StoredInformationSource.self,
+                                           configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let information = InformationEngine(registry: .init([connected, native]), store: .init(modelContainer: container))
+        let engine = ProactiveIntelligenceEngine(store: .init(fileURL: directory.appendingPathComponent("calendar.json")), information: information)
+        try await information.setEnabled(.connectedApps, enabled: true)
+        try await information.refresh(source: .connectedApps, force: true, now: now, briefingCutoff: now)
+        let snapshot = try await engine.prepare(from: [], now: now, summaryCutoff: now, informationSources: [.connectedApps])
+        let items = snapshot.briefing?.items ?? []
+        check(items.contains { $0.summary == "Design review" && $0.relatedEntities.contains("googleCalendar") },
+              "ended Google meeting booked days in advance reaches Daily Summary")
+        check(items.contains { $0.summary == "Untitled event" }, "a missing event title does not invalidate the calendar")
+        check(items.contains { $0.summary.contains("Team call") && $0.kind == .cancellation }, "a cancellation without dates is a change")
+        check(!items.contains { $0.summary == "Next project" }, "editing an upcoming meeting does not put it in the past twelve hours")
+        let saved = try await engine.current(now: now)
+        check(saved.dailyContext?.entries.contains { $0.title == "Design review" && $0.source == "connectedApps" } == true,
+              "saved Daily Context retains authorized Google Calendar provenance")
+        try await information.setEnabled(.calendar, enabled: true)
+        try await information.refresh(source: .calendar, force: true, now: now)
+        let combined = try await engine.prepare(from: [], now: now, summaryCutoff: now, informationSources: [.connectedApps, .calendar])
+        let reviews = combined.briefing?.items.filter { $0.summary == "Design review" } ?? []
+        check(reviews.count == 1 && reviews.first?.sourceEvidence.first == "calendar", "shared EventKit and Google occurrence appears once")
+        check(combined.dailyContext?.entries.filter { $0.title == "Design review" }.count == 1, "shared occurrence appears once in Daily Context")
+        let run = now.addingTimeInterval(10800)
+        let edition = ScheduledSummaryEdition(key: "morning", timeZoneIdentifier: Calendar.current.timeZone.identifier,
+            nextDelivery: now.addingTimeInterval(86400), checks: ["googleCalendar": "healthy", "connectedApps": "healthy"])
+        var failedEdition = edition
+        failedEdition.checks = ["googleCalendar": "temporarilyUnavailable", "connectedApps": "temporarilyUnavailable"]
+        let failedInfo = InformationEngine(registry: .init([delayed, native]), store: .init(modelContainer: container))
+        let failingEngine = ProactiveIntelligenceEngine(store: .init(fileURL: directory.appendingPathComponent("calendar.json")), information: failedInfo)
+        await delayedHTTP.configure(status: 500)
+        try await failedInfo.refresh(source: .connectedApps, force: true, now: run, briefingCutoff: now)
+        let incomplete = try await failingEngine.prepare(from: [], now: run, summaryCutoff: now,
+            informationSources: [.calendar, .connectedApps], edition: failedEdition)
+        check(incomplete.briefing?.edition?.retrySources == [.connectedApps] && incomplete.briefing?.items.count == 1,
+              "failed Google check preserves the successful native calendar")
+        try await information.refresh(source: .connectedApps, force: true, now: run, briefingCutoff: now)
+        let recoveryEngine = ProactiveIntelligenceEngine(store: .init(fileURL: directory.appendingPathComponent("calendar.json")), information: information)
+        let delayedSummary = try await recoveryEngine.prepare(from: [], now: run, summaryCutoff: now, informationSources: [.connectedApps, .calendar], edition: edition)
+        check(delayedSummary.briefing?.id == incomplete.briefing?.id && delayedSummary.briefing?.items.count == 3 &&
+              delayedSummary.briefing?.isPartial == false, "authorized retry restores missing Google events without repeating native meeting")
+        let second = try await recoveryEngine.prepare(from: [], now: run, summaryCutoff: run, informationSources: [.connectedApps, .calendar])
+        check(second.briefing?.id == incomplete.briefing?.id && second.briefing?.edition?.updates.count == 1 &&
+              second.briefing?.informationCutoff == now, "manual refresh preserves original edition and deduplicates newer activity")
+        check(delayedSummary.briefing?.edition?.updates.map(\.summary) == ["Next project"], "delayed run separates newer Calendar activity")
+        let reopened = ProactiveIntelligenceEngine(store: .init(fileURL: directory.appendingPathComponent("calendar.json")), information: information)
+        let restored = try await reopened.current(now: run)
+        check(restored.briefing?.informationCutoff == now && restored.briefing?.edition?.retrySources.isEmpty == true, "scheduled cutoff and successful checks survive restart")
+        GoogleProviderScopeStore.clearSelection(.googleCalendar, accountID: identity)
+        let removed = try await reopened.current(now: run)
+        check(removed.briefing == nil, "removing Google Calendar immediately withholds its saved summary")
+    }
+
     static func main() async throws {
         var passed = 0, failed = 0
         func check(_ condition: Bool, _ label: String) { if condition { passed += 1; print("PASS \(label)") } else { failed += 1; print("FAIL \(label)") } }
@@ -146,6 +244,7 @@ private actor GoogleOwnerFixture: GoogleIntegrationAuthorizing, GmailAuthorizati
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("SuzzmeStep15-\(UUID())")
         try FileManager.default.createDirectory(at:directory, withIntermediateDirectories:true)
         defer { try? FileManager.default.removeItem(at:directory) }
+        try await calendarSummary(in: directory, check: check)
         let storageURL = directory.appendingPathComponent("information.store")
         let container = try ModelContainer(for:StoredInformationEvent.self, StoredInformationSource.self, configurations:ModelConfiguration(url:storageURL))
         let store = InformationStore(modelContainer:container), information = InformationEngine(registry:.init([source]), store:store)
@@ -161,7 +260,8 @@ private actor GoogleOwnerFixture: GoogleIntegrationAuthorizing, GmailAuthorizati
         let session = SessionMemoryEngine()
         let core = SuzzmeCore(router:.init(pipeline:.init(primary:BasicIntelligenceService(), fallback:BasicIntelligenceService())), memory:session, information:information, proactive:proactive, resourceContext:gateway)
         let summary = try await core.respond(to:"What do I have today?", sources:[], existingFingerprints:[]) { _ in }
-        check(summary.contextCount > 0 && summary.text.contains("Project review"), "Google → Information → relevance → populated Daily Summary")
+        check(summary.contextCount > 0 && summary.text.contains("Project review"), "Google observations populate today's agenda")
+        _ = try await core.prepareProactiveBriefing(from: [], rememberInSession: false)
         let today = try await proactive.current()
         check(today.dailyContext?.entries.contains { $0.source == "connectedApps" } == true, "same evolving Daily Context owns selected observations")
         let scheduleQuestion = "What is on my schedule today?"
@@ -202,6 +302,7 @@ private actor GoogleOwnerFixture: GoogleIntegrationAuthorizing, GmailAuthorizati
         try await information.refresh(source:.connectedApps, force:true)
         await http.calendarEmpty(true)
         try await information.refresh(source:.connectedApps, force:true)
+        check(GoogleProviderScopeStore.selection(.googleCalendar, accountID: identity)?.recordCount == 0, "successful empty Calendar check records zero results")
         check(!(try await information.retrieve(.init(sources:[.connectedApps]))).contains { $0.entities.contains("googleCalendar") }, "latest successful empty selection cannot authorize obsolete event")
         await http.calendarEmpty(false); await http.configure(cancelled:true)
         try await information.refresh(source:.connectedApps, force:true)

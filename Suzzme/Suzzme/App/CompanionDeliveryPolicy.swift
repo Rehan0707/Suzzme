@@ -35,6 +35,13 @@ struct CompanionSummaryDelivery: Codable, Sendable, Equatable {
 
 /// Decisions use Mac-prepared metadata, never infer importance on the phone.
 enum CompanionDeliveryPolicy {
+    // The summary wire format and receipt use UTC seconds. Give a refinement
+    // generated in the same second its own receipt without changing that format.
+    static func nextSummaryGeneration(at date: Date, after previous: Date?) -> Date {
+        let second = floor(date.timeIntervalSince1970)
+        return Date(timeIntervalSince1970: previous.map { max(second, floor($0.timeIntervalSince1970) + 1) } ?? second)
+    }
+
     static func routineKey(schedule: CompanionSummarySchedule, generatedAt: Date, localDay: Date,
                            now: Date = .now) -> String? {
         guard schedule.enabled, schedule.isValid,

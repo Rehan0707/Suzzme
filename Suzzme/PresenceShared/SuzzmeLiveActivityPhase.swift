@@ -57,6 +57,23 @@ enum SuzzmeLiveActivityPhase: String, Codable, Hashable, Sendable {
         case .speaking: "Speak"
         }
     }
+
+    var shortStatus: String {
+        switch self {
+        case .summaryReady: "Summary ready"
+        case .urgentReady: "Update ready"
+        case .understanding: "Thinking"
+        case .checking: "Checking"
+        case .confirmation: "Review needed"
+        default: title
+        }
+    }
+
+    var opensSummary: Bool { self == .summaryReady || self == .urgentReady }
+
+    var destination: URL? {
+        URL(string: opensSummary ? "suzzme://summary" : "suzzme://ask")
+    }
 }
 
 extension SuzzmeLiveActivityPhase {

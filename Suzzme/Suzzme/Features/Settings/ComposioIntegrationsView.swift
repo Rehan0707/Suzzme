@@ -108,8 +108,10 @@ private struct ComposioConnectionForm: View {
     @Environment(\.openURL) private var openURL
     @State var controller: ComposioWorkspace
     let initialServiceID: String?
-    @State private var didStartSuggestedConnection = false
+    @State private var isLoading = true
     @State private var openedAuthorizationAttempt: String?
+    @State private var handledVerifiedAccountID: String?
+    @State private var hasSelectedAccount = false
     @State private var address = ""
     @State private var token = ""
     @State private var code = ""
@@ -120,15 +122,44 @@ private struct ComposioConnectionForm: View {
     @State private var showsForget = false
     @State private var showsSetupImport = false
     @State private var setupImportError: String?
-    private var readableAccounts: [ComposioAccount] { controller.accounts.filter { $0.isActive && ComposioService.connectableIDs.contains($0.service) } }
-    private var selected: ComposioAccount? { controller.accounts.first { $0.id == selectedAccount && $0.isActive && ComposioService.connectableIDs.contains($0.service) } }
+    private var availableServices: [ComposioService] {
+        controller.services.filter { initialServiceID == nil || $0.id == initialServiceID }
+    }
+    private var readableAccounts: [ComposioAccount] {
+        controller.accounts.filter {
+            $0.isActive && ComposioService.connectableIDs.contains($0.service)
+                && (initialServiceID == nil || $0.service == initialServiceID)
+        }
+    }
+    private var selected: ComposioAccount? { readableAccounts.first { $0.id == selectedAccount } }
+    private var sourceToRead: String? {
+        guard let selected else { return nil }
+        switch selected.service {
+        case "linkedin": return "profile"
+        case "gmail": return "https://mail.google.com/mail/u/0/"
+        case "outlook": return "https://outlook.office.com/mail/"
+        case "googlecalendar": return ComposioSummaryPolicy.googleCalendarResource
+        default: return ComposioSummaryPolicy.canonicalURL(resource, service: selected.service)
+        }
+    }
     private var proposedSummaryResources: [String]? {
         guard let selected else { return nil }
         let values = summaryResourcesText.split(whereSeparator: { $0.isWhitespace || $0 == "," }).map(String.init)
-        guard let canonical = try? ComposioSummaryPolicy.canonicalURLs(values, service: selected.service) else { return nil }
+        return validatedSummaryResources(values, for: selected)
+    }
+    private func validatedSummaryResources(_ values: [String], for account: ComposioAccount) -> [String]? {
+        guard let canonical = try? ComposioSummaryPolicy.canonicalURLs(values, service: account.service) else { return nil }
         let otherCount = controller.summaryResourcesByAccount.values.reduce(0) { $0 + $1.count }
-            - controller.summaryResources(for: selected.id).count
+            - controller.summaryResources(for: account.id).count
         return otherCount + canonical.count <= ComposioSummaryPolicy.maximumSelectedResources ? canonical : nil
+    }
+    private var checkedSummaryResources: [String]? {
+        guard let selected, selected.service != "linkedin",
+              let excerpt = controller.excerpt, excerpt.accountID == selected.id,
+              excerpt.service == selected.service, excerpt.source == sourceToRead else { return nil }
+        let saved = controller.summaryResources(for: selected.id)
+        guard !saved.contains(excerpt.source) else { return nil }
+        return validatedSummaryResources(saved + [excerpt.source], for: selected)
     }
     private var summarySelectionStatus: String {
         let count = controller.summaryResources(for: selectedAccount).count
@@ -149,12 +180,15 @@ private struct ComposioConnectionForm: View {
     var body: some View {
         Form {
             Section {
-                Label("Connect with Composio", systemImage: "app.connected.to.app.below.fill").font(.headline)
-                Text("Sign in to an app, choose a source, and ask Suzzme about it. Composio handles account access; Suzzme generates answers on this device.")
-                Text("Selected service data passes through your connector server and Composio. Your questions and AI answers stay on-device. Provider permissions may be broader than the supported read paths; review the consent screen.")
+                Label(initialServiceID.map { "Connect \(serviceTitle(for: $0))" } ?? "Connect with Composio",
+                      systemImage: "app.connected.to.app.below.fill").font(.headline)
+                Text("Sign in in your browser, then return to Suzzme to verify your account and choose what to include in Daily Summary.")
+                Text("Selected source data passes through your connector server and Composio. Suzzme generates answers on this device. Review the permissions on the provider’s consent screen.")
                     .font(.footnote).foregroundStyle(SuzzmeTheme.textSecondary)
             }
-            if !controller.configured {
+            if isLoading {
+                Section { ProgressView("Checking connector setup…") }
+            } else if !controller.configured {
                 Section("Your connector server") {
                     Text("Requires an owner-configured HTTPS connector server. Its Composio project key stays on the server. Enter only the separate device token here.")
                         .foregroundStyle(SuzzmeTheme.textSecondary)
@@ -176,26 +210,31 @@ private struct ComposioConnectionForm: View {
                 }
             } else {
                 Section("Account connections") {
-                    Text(controller.address).font(.footnote).foregroundStyle(SuzzmeTheme.textSecondary)
-                    ForEach(controller.services) { service in
+                    if initialServiceID == nil {
+                        Text(controller.address).font(.footnote).foregroundStyle(SuzzmeTheme.textSecondary)
+                    }
+                    ForEach(availableServices) { service in
                         VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.xs) {
                             Text(service.title).font(.headline)
                             Text(service.detail).font(.footnote).foregroundStyle(SuzzmeTheme.textSecondary)
                             let connected = controller.accounts.filter { $0.service == service.id && $0.isActive }.count
                             Text(connected == 0 ? "No verified connection" : "Verified active connections: \(connected)").font(.caption)
-                            Button("Connect \(service.title)…") { controller.connect(service) }
+                            Button(connected == 0 ? "Sign in to \(service.title) in Browser" : "Connect Another Account") {
+                                controller.connect(service)
+                            }
                                 .disabled(controller.isWorking || controller.pending != nil)
                                 .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
                         }
                     }
-                    if controller.services.isEmpty { Text("Check the server connection to load available apps.").foregroundStyle(SuzzmeTheme.textSecondary) }
+                    if controller.services.isEmpty && (controller.isWorking || initialServiceID == nil) {
+                        Text("Check the server connection to load available apps.").foregroundStyle(SuzzmeTheme.textSecondary)
+                    }
                     Button("Check Account Status") { controller.refresh() }.disabled(controller.isWorking)
                         .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
                 }
             }
-            if let initialServiceID, controller.configured, !controller.isWorking,
-               !controller.services.contains(where: { $0.id == initialServiceID }),
-               !controller.accounts.contains(where: { $0.service == initialServiceID && $0.isActive }) {
+            if let initialServiceID, controller.configured, !controller.isWorking, controller.error == nil,
+               availableServices.isEmpty, readableAccounts.isEmpty {
                 Section("Setup required") {
                     Text("\(serviceTitle(for: initialServiceID)) is not enabled on this connector server. The server owner must add its reviewed Composio authorization configuration before Suzzme can start sign-in.")
                         .font(.footnote).foregroundStyle(SuzzmeTheme.textSecondary)
@@ -221,7 +260,7 @@ private struct ComposioConnectionForm: View {
             }
 
             if !readableAccounts.isEmpty {
-                Section("Ask about a connected source") {
+                Section("Check a connected source") {
                     Picker("Account", selection: $selectedAccount) {
                         Text("Choose an account").tag("")
                         ForEach(Array(readableAccounts.enumerated()), id: \.element.id) { index, account in
@@ -248,16 +287,22 @@ private struct ComposioConnectionForm: View {
                         Text("Reads only the primary calendar’s events within the next 48 hours. Event titles and times are sent through Composio; attendees, descriptions, locations, and attachments are excluded.")
                             .font(.footnote).foregroundStyle(SuzzmeTheme.textSecondary)
                     }
+                    if let selected, selected.service != "linkedin" {
+                        Button("Check Source Access") {
+                            guard let sourceToRead else { return }
+                            controller.readSource(account: selected, resource: sourceToRead)
+                        }
+                        .disabled(controller.isWorking || sourceToRead == nil)
+                        .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
+                    }
                     TextField("Your question", text: $question, axis: .vertical).lineLimit(2...4)
                         .disabled(controller.isWorking).accessibilityIdentifier("suzzme-composio-question")
                     Text("\(question.count) of 700 characters").font(.caption).foregroundStyle(SuzzmeTheme.textSecondary)
                     Button("Read Source and Ask Suzzme") {
-                        guard let selected else { return }
-                        let source = selected.service == "linkedin" ? "profile"
-                            : selected.service == "googlecalendar" ? ComposioSummaryPolicy.googleCalendarResource : resource
-                        controller.ask(account: selected, resource: source, question: question)
+                        guard let selected, let sourceToRead else { return }
+                        controller.readSource(account: selected, resource: sourceToRead, question: question)
                     }.keyboardShortcut(.return, modifiers: .command)
-                        .disabled(controller.isWorking || selected == nil || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || question.count > 700)
+                        .disabled(controller.isWorking || sourceToRead == nil || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || question.count > 700)
                         .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
                 }
                 if let selected, selected.service != "linkedin" {
@@ -282,6 +327,13 @@ private struct ComposioConnectionForm: View {
                             .font(.footnote).foregroundStyle(SuzzmeTheme.textSecondary)
                         Text(summarySelectionStatus)
                             .font(.caption).foregroundStyle(SuzzmeTheme.textSecondary)
+                        if let checkedSummaryResources {
+                            Button("Include Checked Source in Daily Summary") {
+                                controller.setSummaryResources(account: selected, urls: checkedSummaryResources)
+                            }
+                            .disabled(controller.isWorking)
+                            .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
+                        }
                         TextField("Selected links, one per line", text: $summaryResourcesText, axis: .vertical)
                             .lineLimit(2...5).autocorrectionDisabled()
                             .accessibilityLabel("Selected \(selected.serviceTitle) links for Daily Summary")
@@ -298,6 +350,9 @@ private struct ComposioConnectionForm: View {
                         .disabled(controller.isWorking || proposedSummaryResources?.isEmpty != false)
                         .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
                         if !controller.summaryResources(for: selected.id).isEmpty {
+                            NavigationLink("Open Daily Summary") { BriefingView() }
+                                .disabled(controller.isWorking)
+                                .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
                             Button("Turn Off and Remove Local Summary Data", role: .destructive) {
                                 controller.setSummaryResources(account: selected, urls: [])
                             }
@@ -318,22 +373,24 @@ private struct ComposioConnectionForm: View {
                 Section("Suzzme") { Text(answer).textSelection(.enabled) }
             }
             if let excerpt = controller.excerpt {
-                Section("Source") {
+                Section("Source access verified") {
                     Text(excerpt.source).font(.headline)
                     Text("Retrieved \(excerpt.fetchedAt) through Composio").font(.caption).foregroundStyle(SuzzmeTheme.textSecondary)
                     DisclosureGroup("Read source text") { Text(excerpt.text).textSelection(.enabled) }
                 }
             }
-            Section {
-                Text("This connector reads selected GitHub issues or a repository’s daily commits and pull requests, your own basic LinkedIn profile, selected Slack channel messages, selected Notion page excerpts, and configured inbox previews. LinkedIn feed, inbox, messages, contacts, and publishing are unavailable. WhatsApp uses the separate local Mac source in Sources. Nothing is sent, published or automatically added to memory.")
-                    .font(.footnote).foregroundStyle(SuzzmeTheme.textSecondary)
-                if controller.configured {
-                    Button("Remove Setup from This Device…", role: .destructive) { showsForget = true }
-                        .disabled(controller.isWorking).frame(minHeight: SuzzmeTheme.Layout.touchTarget)
+            if initialServiceID == nil {
+                Section {
+                    Text("This connector reads selected GitHub issues or a repository’s daily commits and pull requests, your own basic LinkedIn profile, selected Slack channel messages, selected Notion page excerpts, and configured inbox previews.")
+                        .font(.footnote).foregroundStyle(SuzzmeTheme.textSecondary)
+                    if controller.configured {
+                        Button("Remove Setup from This Device…", role: .destructive) { showsForget = true }
+                            .disabled(controller.isWorking).frame(minHeight: SuzzmeTheme.Layout.touchTarget)
+                    }
                 }
             }
         }
-        .formStyle(.grouped).navigationTitle("Connected apps")
+        .formStyle(.grouped).navigationTitle(initialServiceID.map { serviceTitle(for: $0) } ?? "Connected apps")
         .onChange(of: scenePhase) { _, phase in if phase == .active { controller.checkConnection() } }
         .fileImporter(isPresented: $showsSetupImport, allowedContentTypes: [.json]) { result in
             guard case .success(let url) = result else { return }
@@ -352,31 +409,40 @@ private struct ComposioConnectionForm: View {
                 setupImportError = "This setup file could not be imported. Choose the JSON setup file generated by your connector backend."
             }
         }
-        .task { await controller.load(); startSuggestedConnectionIfReady() }
-        .onChange(of: controller.services.map(\.id)) { _, _ in startSuggestedConnectionIfReady() }
-        .onChange(of: controller.accounts.map(\.id)) { _, _ in startSuggestedConnectionIfReady() }
-        .onChange(of: controller.isWorking) { _, working in if !working { startSuggestedConnectionIfReady() } }
+        .task {
+            await controller.load()
+            isLoading = false
+            if !controller.isWorking { updateAccountSelection() }
+        }
+        .onChange(of: controller.isWorking) { _, working in if !working { updateAccountSelection() } }
         .onChange(of: controller.pending?.attempt) { _, _ in openPendingAuthorizationIfNeeded() }
         .onChange(of: selectedAccount) { _, accountID in
-            controller.invalidate()
-            resource = controller.accounts.first(where: { $0.id == accountID })?.service == "googlecalendar"
-                ? ComposioSummaryPolicy.googleCalendarResource : ""
+            controller.clearSourceResult()
+            if !accountID.isEmpty {
+                if hasSelectedAccount { resource = "" }
+                hasSelectedAccount = true
+            }
             summaryResourcesText = controller.summaryResources(for: accountID).joined(separator: "\n")
         }
-        .onChange(of: resource) { controller.invalidate() }
-        .onChange(of: question) { controller.invalidate() }
+        .onChange(of: controller.summaryResources(for: selectedAccount)) { _, urls in
+            summaryResourcesText = urls.joined(separator: "\n")
+        }
+        .onChange(of: resource) { controller.clearSourceResult() }
+        .onChange(of: question) { controller.clearSourceResult() }
         .onDisappear { controller.disappear(); token = ""; code = "" }
         .confirmationDialog("Remove this device’s connector setup?", isPresented: $showsForget) {
             Button("Remove Device Setup", role: .destructive) { controller.forget() }
         } message: { Text("This removes the device token from Keychain. To revoke provider access, use your Composio account settings.") }
     }
 
-    private func startSuggestedConnectionIfReady() {
-        guard let initialServiceID, !didStartSuggestedConnection, controller.configured, !controller.isWorking,
-              !controller.accounts.contains(where: { $0.service == initialServiceID && $0.isActive }),
-              let service = controller.services.first(where: { $0.id == initialServiceID }) else { return }
-        didStartSuggestedConnection = true
-        controller.connect(service)
+    private func updateAccountSelection() {
+        if let verifiedID = controller.verifiedAccountID, handledVerifiedAccountID != verifiedID,
+           readableAccounts.contains(where: { $0.id == verifiedID }) {
+            handledVerifiedAccountID = verifiedID
+            selectedAccount = verifiedID
+        } else if selected == nil {
+            selectedAccount = readableAccounts.count == 1 ? readableAccounts[0].id : ""
+        }
     }
 
     private func openPendingAuthorizationIfNeeded() {

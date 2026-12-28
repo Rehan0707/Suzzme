@@ -8,6 +8,29 @@ enum SuzzmeMemoryRetention: String, Codable, Sendable { case durable, timeBound,
 enum SuzzmeMemoryRelation: String, Codable, Sendable { case involvedIn, attending, relatedTo, associatedWith, appliesTo }
 enum SuzzmeMemorySemanticSlot: String, Codable, Sendable { case mainProject, meetingTimePreference }
 
+/// Represents a durable personal fact passively extracted from conversation.
+struct SuzzmeDistilledFact: Sendable, Equatable {
+    let type: SuzzmeMemoryType
+    let name: String
+    let detail: String
+    let semanticSlot: SuzzmeMemorySemanticSlot?
+    let confidence: Double
+
+    init(
+        type: SuzzmeMemoryType,
+        name: String,
+        detail: String,
+        semanticSlot: SuzzmeMemorySemanticSlot? = nil,
+        confidence: Double = 0.85
+    ) {
+        self.type = type
+        self.name = name.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+        self.detail = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.semanticSlot = semanticSlot
+        self.confidence = confidence
+    }
+}
+
 enum LongTermMemoryMutation: Sendable {
     case remember(type: SuzzmeMemoryType, name: String, detail: String)
     case mainProject(String)

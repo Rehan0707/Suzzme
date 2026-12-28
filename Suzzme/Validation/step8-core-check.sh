@@ -21,6 +21,7 @@ xcrun swiftc -swift-version 6 -parse-as-library -framework SwiftData -framework 
   Suzzme/Core/Actions/ActionMutation.swift \
     Suzzme/Core/Connectors/AppleContextSources.swift \
     Suzzme/Core/Connectors/AppleContextPermissions.swift \
+    Suzzme/Core/Connectors/ContactNameResolver.swift \
   Suzzme/Core/Actions/EventKitCapabilities.swift \
     Suzzme/Core/Actions/ActionExecutionCoordinator.swift \
     Suzzme/Core/Actions/SettingsCapability.swift \
@@ -34,6 +35,11 @@ xcrun swiftc -swift-version 6 -parse-as-library -framework SwiftData -framework 
     Suzzme/Core/Intelligence/IntelligenceService.swift \
     Suzzme/Core/Intelligence/BasicIntelligenceService.swift \
     Suzzme/Core/Intelligence/SuzzmeUnderstandingPipeline.swift \
+    Suzzme/Core/Intelligence/QuickProofreadEngine.swift \
+    Suzzme/Core/Intelligence/MagicReplyEngine.swift \
+    Suzzme/Core/Knowledge/MarkdownVaultParser.swift \
+    Suzzme/Core/Knowledge/LocalKnowledgeEngine.swift \
+    Suzzme/Core/Intelligence/DeepResearchEngine.swift \
     Suzzme/Core/Intelligence/IntelligenceRouter.swift \
     Suzzme/Core/LongTermMemory/LongTermMemoryModels.swift \
     Suzzme/Core/LongTermMemory/LongTermMemoryStore.swift \
@@ -42,7 +48,9 @@ xcrun swiftc -swift-version 6 -parse-as-library -framework SwiftData -framework 
     Suzzme/Core/Information/InformationStore.swift \
     Suzzme/Core/Information/InformationEngine.swift \
     Suzzme/Core/Information/InformationRequest.swift \
+    Suzzme/Core/Information/GranolaSource.swift \
     Suzzme/Core/Proactive/ProactiveModels.swift \
+    Suzzme/Core/Proactive/MorningDigestComposer.swift \
     Suzzme/Core/Persistence/RecoverableJSONFile.swift \
   Suzzme/Core/Proactive/ProactiveIntelligenceStore.swift \
     Suzzme/Core/Proactive/ProactiveIntelligenceEngine.swift \

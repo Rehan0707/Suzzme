@@ -1,8 +1,10 @@
 import Foundation
 import Observation
+import PDFKit
 
 @MainActor @Observable
 final class LocalKnowledgeController {
+    static let savedExcerptsChanged = Notification.Name("suzzme.localKnowledge.savedExcerptsChanged")
     private let engine: LocalKnowledgeEngine
     private var task: Task<Void, Never>?
     private var owner: UUID?
@@ -12,6 +14,7 @@ final class LocalKnowledgeController {
     private(set) var status: String?
     private(set) var error: String?
     private(set) var answer: LocalKnowledgeAnswer?
+    private(set) var summary: LocalKnowledgeAnswer?
 
     init(engine: LocalKnowledgeEngine) { self.engine = engine }
 
@@ -22,7 +25,7 @@ final class LocalKnowledgeController {
 
     func add(_ inputs: [LocalKnowledgeInput]) {
         start { [engine] id in
-            let result = try await engine.analyze(inputs, owner: id) { [weak self] index, total in
+            let result = try await engine.analyze(inputs, owner: id, didSave: self.savedExcerptCallback) { [weak self] index, total in
                 await MainActor.run {
                     guard self?.owner == id else { return }
                     self?.status = "Analyzing document \(index + 1) of \(total) on this device…"
@@ -38,7 +41,7 @@ final class LocalKnowledgeController {
             let inputs = try await Self.readFiles(urls)
             try Task.checkCancellation()
             guard self.owner == id else { return }
-            let result = try await engine.analyze(inputs, owner: id) { [weak self] index, total in
+            let result = try await engine.analyze(inputs, owner: id, didSave: self.savedExcerptCallback) { [weak self] index, total in
                 await MainActor.run {
                     guard self?.owner == id else { return }
                     self?.status = "Analyzing document \(index + 1) of \(total) on this device…"
@@ -55,7 +58,7 @@ final class LocalKnowledgeController {
             let inputs = try await Self.readFolder(url)
             try Task.checkCancellation()
             guard self.owner == id else { return }
-            let result = try await engine.analyze(inputs, owner: id) { [weak self] index, total in
+            let result = try await engine.analyze(inputs, owner: id, didSave: self.savedExcerptCallback) { [weak self] index, total in
                 await MainActor.run {
                     guard self?.owner == id else { return }
                     self?.status = "Analyzing document \(index + 1) of \(total) on this device…"
@@ -76,6 +79,16 @@ final class LocalKnowledgeController {
         }
     }
 
+    func summarize(_ note: LocalKnowledgeNote) {
+        start { [engine] id in
+            self.status = "Summarizing saved excerpts on this device…"
+            let summary = try await engine.summarize(noteID: note.id, owner: id)
+            guard self.owner == id else { return }
+            self.summary = summary
+            self.status = nil
+        }
+    }
+
     func cancel() {
         guard let owner else { return }
         self.owner = nil
@@ -88,16 +101,30 @@ final class LocalKnowledgeController {
     func remove(_ note: LocalKnowledgeNote) async {
         cancel()
         answer = nil
-        do { try await engine.remove(id: note.id); await load(); status = "Note removed from this library." }
+        summary = nil
+        do {
+            try await engine.remove(id: note.id)
+            notifySavedExcerptsChanged()
+            await load()
+            status = "Note removed from this library."
+        }
         catch { self.error = LocalKnowledgeError.storage.localizedDescription }
     }
 
     func dismissError() { error = nil }
 
+    private var savedExcerptCallback: @Sendable () async -> Void {
+        { [weak self] in await self?.notifySavedExcerptsChanged() }
+    }
+
+    private func notifySavedExcerptsChanged() {
+        NotificationCenter.default.post(name: Self.savedExcerptsChanged, object: self)
+    }
+
     private func start(_ operation: @escaping @MainActor (UUID) async throws -> Void) {
         guard !isWorking else { return }
         let id = UUID()
-        owner = id; isWorking = true; error = nil; answer = nil
+        owner = id; isWorking = true; error = nil; answer = nil; summary = nil
         status = "Preparing on this device…"
         task = Task { [weak self] in
             guard let self else { return }
@@ -156,7 +183,7 @@ final class LocalKnowledgeController {
                 continue
             }
             guard depth <= LocalKnowledgeLimits.folderDepth + 1,
-                  ["txt", "md", "markdown"].contains(url.pathExtension.lowercased()) else { continue }
+                  ["txt", "md", "markdown", "pdf"].contains(url.pathExtension.lowercased()) else { continue }
             candidates.append(url)
             guard candidates.count <= LocalKnowledgeLimits.batch else { throw LocalKnowledgeError.unsupportedFolder }
         }
@@ -169,18 +196,56 @@ final class LocalKnowledgeController {
         guard !urls.isEmpty, urls.count <= LocalKnowledgeLimits.batch else { throw LocalKnowledgeError.unsupportedFile }
         return try urls.map { url in
             try Task.checkCancellation()
-            guard url.isFileURL, ["txt", "md", "markdown"].contains(url.pathExtension.lowercased()) else { throw LocalKnowledgeError.unsupportedFile }
+            guard url.isFileURL, ["txt", "md", "markdown", "pdf"].contains(url.pathExtension.lowercased()) else { throw LocalKnowledgeError.unsupportedFile }
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let isPDF = url.pathExtension.lowercased() == "pdf"
+            let limit = isPDF ? LocalKnowledgeLimits.pdfBytes : LocalKnowledgeLimits.fileBytes
             let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-            guard values.isRegularFile == true, values.isSymbolicLink != true,
-                  let bytes = values.fileSize, bytes <= LocalKnowledgeLimits.fileBytes else { throw LocalKnowledgeError.unsupportedFile }
+            guard values.isRegularFile == true, values.isSymbolicLink != true else { throw LocalKnowledgeError.unsupportedFile }
+            guard let bytes = values.fileSize, bytes <= limit else {
+                throw isPDF ? LocalKnowledgeError.oversizedPDF : LocalKnowledgeError.unsupportedFile
+            }
             let file = try FileHandle(forReadingFrom: url)
             defer { try? file.close() }
-            let data = try file.read(upToCount: LocalKnowledgeLimits.fileBytes + 1) ?? Data()
-            guard data.count <= LocalKnowledgeLimits.fileBytes, let text = String(data: data, encoding: .utf8),
+            let data = try file.read(upToCount: limit + 1) ?? Data()
+            guard data.count <= limit else { throw isPDF ? LocalKnowledgeError.oversizedPDF : LocalKnowledgeError.unsupportedFile }
+            if isPDF { return try readPDF(data, title: url.deletingPathExtension().lastPathComponent) }
+            guard let text = String(data: data, encoding: .utf8),
                   !text.contains("\0"), text.count <= LocalKnowledgeLimits.characters else { throw LocalKnowledgeError.unsupportedFile }
+            let isMarkdown = ["md", "markdown"].contains(url.pathExtension.lowercased())
+            if isMarkdown {
+                let parsed = MarkdownVaultParser.parse(text: text, fallbackTitle: url.deletingPathExtension().lastPathComponent)
+                let cleanedTitle = parsed.title.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+                let finalTitle = cleanedTitle.isEmpty ? url.deletingPathExtension().lastPathComponent : String(cleanedTitle.prefix(100))
+                return .init(
+                    title: finalTitle,
+                    text: parsed.cleanBody.isEmpty ? text : parsed.cleanBody,
+                    tags: parsed.tags.isEmpty ? nil : parsed.tags,
+                    wikilinks: parsed.wikilinks.isEmpty ? nil : parsed.wikilinks,
+                    aliases: parsed.aliases.isEmpty ? nil : parsed.aliases,
+                    frontmatter: parsed.frontmatter.isEmpty ? nil : parsed.frontmatter
+                )
+            }
             return .init(title: url.deletingPathExtension().lastPathComponent, text: text)
         }
+    }
+
+    /// PDFKit objects stay inside this background read; only bounded text crosses isolation.
+    private nonisolated static func readPDF(_ data: Data, title: String) throws -> LocalKnowledgeInput {
+        guard let document = PDFDocument(data: data) else { throw LocalKnowledgeError.invalidPDF }
+        guard !document.isLocked, document.allowsCopying else { throw LocalKnowledgeError.lockedPDF }
+        guard document.pageCount > 0, document.pageCount <= LocalKnowledgeLimits.pdfPages else { throw LocalKnowledgeError.oversizedPDF }
+        var pages: [String] = []
+        var characters = 0
+        for index in 0..<document.pageCount {
+            try Task.checkCancellation()
+            guard let text = document.page(at: index)?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !text.isEmpty, !text.contains("\0") else { throw LocalKnowledgeError.unreadablePDF }
+            characters += text.count + (index == 0 ? 0 : 2)
+            guard text.count <= LocalKnowledgeLimits.characters, characters <= LocalKnowledgeLimits.pdfCharacters else { throw LocalKnowledgeError.oversizedPDF }
+            pages.append(text)
+        }
+        return .init(title: title, text: pages.joined(separator: "\n\n"), pages: pages)
     }
 }

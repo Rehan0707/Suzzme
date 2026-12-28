@@ -1,6 +1,13 @@
 import SwiftUI
 import FirebaseCore
 
+extension FirebaseApp {
+    /// True when at least one Firebase app is configured, without calling `app()` which logs an error if nil.
+    static var isConfigured: Bool {
+        !(allApps?.isEmpty ?? true)
+    }
+}
+
 @main
 struct SuzzmeApp: App {
     @AppStorage("suzzme.appearance") private var appearancePreference = SuzzmeAppearance.system.rawValue
@@ -16,11 +23,19 @@ struct SuzzmeApp: App {
     #endif
 
     init() {
-        if FirebaseApp.app() == nil {
-            FirebaseApp.configure()
+        if !FirebaseApp.isConfigured {
+            if let path = Bundle.main.path(forResource: "GoogleService-Info", ofType: "plist"),
+               let options = FirebaseOptions(contentsOfFile: path) {
+                FirebaseApp.configure(options: options)
+            } else if Bundle.main.bundleIdentifier != nil {
+                FirebaseApp.configure()
+            }
         }
         let startup = SuzzmeAppStartup()
         _startup = State(initialValue: startup)
+        SuzzmeIntentBridge.bootstrapHandler = {
+            await startup.waitUntilReady()
+        }
         #if os(macOS)
         MacAppLifetime.startup = startup
         #endif

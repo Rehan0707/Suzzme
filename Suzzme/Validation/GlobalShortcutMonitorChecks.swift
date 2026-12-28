@@ -152,6 +152,17 @@ extension MacInvocationShortcutMonitor {
     static func main() {
         print("Acceptance scope: real monitor and reducer; system event-tap and permission calls doubled; no physical acceptance")
         scenario { monitor, owner in
+            owner.configure(monitor, shortcut: .commandPeriod)
+            check(monitor.deliverCallbackForCheck(.keyDown, modifiers: .command, key: 47)
+                  && monitor.deliverCallbackForCheck(.keyDown, modifiers: .command, key: 47, repeatKey: true)
+                  && owner.invoked == 1 && monitor.isPressed,
+                  "Command Period starts voice once and passes both original events through")
+            check(monitor.deliverCallbackForCheck()
+                  && monitor.deliverCallbackForCheck(.keyUp, key: 47)
+                  && owner.released == 1 && !monitor.isPressed,
+                  "releasing Command first sends only one release and passes both events through")
+        }
+        scenario { monitor, owner in
             owner.configure(monitor)
             check(monitor.tapForCheck?.callback != nil && monitor.tapForCheck?.userInfo != nil,
                   "tap registration stores the actual C callback and unretained monitor context")

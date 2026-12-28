@@ -12,7 +12,8 @@ actor InformationSourceDouble: InformationSource {
     private var release: CheckedContinuation<Void, Never>?
     init(_ id: InformationSourceID) { self.id = id }
     func authorization() -> InformationHealthState { permission }
-    func configure(_ values: [InformationObservation], complete: Bool = true) { observations = values; self.complete = complete }
+    private var coverageLimited = false
+    func configure(_ values: [InformationObservation], complete: Bool = true, coverageLimited: Bool = false) { observations = values; self.complete = complete; self.coverageLimited = coverageLimited }
     func setPermission(_ value: InformationHealthState) { permission = value }
     func setFailure(_ value: Bool) { fails = value }
     func pause() { paused = true }
@@ -20,7 +21,7 @@ actor InformationSourceDouble: InformationSource {
     func count() -> Int { calls }
     func fetch(now: Date, checkpoint: Date?) async throws -> InformationBatch {
         calls += 1
-        let batch = InformationBatch(observations: observations, complete: complete, window: DateInterval(start: now.addingTimeInterval(-86400), duration: 15 * 86400))
+        let batch = InformationBatch(observations: observations, complete: complete, window: DateInterval(start: now.addingTimeInterval(-86400), duration: 15 * 86400), coverageLimited: coverageLimited)
         if paused { paused = false; await withCheckedContinuation { release = $0 } }
         if fails { throw InformationError.unavailable }
         return batch
@@ -200,7 +201,10 @@ actor InformationSourceDouble: InformationSource {
         await source.setPermission(.healthy); try await engine.refresh(force: true, now: now.addingTimeInterval(6))
         await source.configure([], complete: false); try await engine.refresh(force: true, now: now.addingTimeInterval(7))
         expect(try rows(container).filter { !$0.isSuperseded }.first?.objectState == .active, "partial snapshot cannot infer absence")
-        expect(try await engine.health(now: now.addingTimeInterval(7)).first?.limited == true, "partial snapshot diagnostic")
+        expect(try await engine.health(now: now.addingTimeInterval(7)).first?.limited == false, "incremental snapshot does not imply missing summary coverage")
+        await source.configure([], complete: false, coverageLimited: true)
+        try await engine.refresh(force: true, now: now.addingTimeInterval(7.5))
+        expect(try await engine.health(now: now.addingTimeInterval(7.5)).first?.limited == true, "explicit processing limitation remains visible")
         await source.configure([]); try await engine.refresh(force: true, now: now.addingTimeInterval(8))
         expect(try await engine.retrieve(now: now.addingTimeInterval(8)).first?.objectState == .absent, "complete scoped snapshot invalidates disappeared record")
         expect(try await engine.retrieve(now: now.addingTimeInterval(8)).first?.summary.contains("checked range") == true, "absence never falsely claims deletion")

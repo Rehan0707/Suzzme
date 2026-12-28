@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 struct SuzzmeUnderstandingResult: Sendable {
     let items: [SuzzmeItem]
@@ -27,6 +28,12 @@ struct SuzzmeGroundedSummary: Sendable {
 actor SuzzmeUnderstandingPipeline {
     private let primary: any SuzzmeIntelligenceService
     private let fallback: any SuzzmeIntelligenceService
+    private struct CachedSummary {
+        let value: SuzzmeGroundedSummary
+        let createdAt: Date
+    }
+    // Bound memory, retain no raw-input keys, and never cache a model failure.
+    private var groundedSummaries: [String: CachedSummary] = [:]
 
     init(
         primary: any SuzzmeIntelligenceService = SuzzmeIntelligenceProvider.makePrimary(),
@@ -109,7 +116,7 @@ actor SuzzmeUnderstandingPipeline {
         guard capability.usesFoundationModels else { throw SuzzmeIntelligenceError.unavailable(capability) }
         let extracted = try await primary.understand(text: input, referenceDate: referenceDate)
         try Task.checkCancellation()
-        guard let item = extracted.first(where: { ($0.priority == .important || $0.priority == .urgent) && $0.confidence >= 0.6 }) else {
+        guard let item = extracted.first(where: { $0.confidence >= 0.6 && [.important, .urgent].contains($0.priority) }) else {
             return .init(text: "", usedOnDeviceModel: true)
         }
         let summary = item.summary.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -122,14 +129,26 @@ actor SuzzmeUnderstandingPipeline {
     func summarizeGroundedFacts(_ facts: String) async throws -> SuzzmeGroundedSummary {
         let normalized = facts.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty else { throw SuzzmeIntelligenceError.emptyInput }
+        try Task.checkCancellation()
         guard await primary.capability().usesFoundationModels else {
             return SuzzmeGroundedSummary(text: normalized, usedOnDeviceModel: false)
         }
+        let now = Date.now
+        groundedSummaries = groundedSummaries.filter { now.timeIntervalSince($0.value.createdAt) < 600 }
+        let key = SHA256.hash(data: Data(normalized.utf8)).map { String(format: "%02x", $0) }.joined()
+        if let cached = groundedSummaries[key] { return cached.value }
         do {
             let summary = try await primary.summarize(text: normalized)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
+            try Task.checkCancellation()
             guard !summary.isEmpty else { throw SuzzmeIntelligenceError.invalidOutput }
-            return SuzzmeGroundedSummary(text: summary, usedOnDeviceModel: true)
+            let result = SuzzmeGroundedSummary(text: summary, usedOnDeviceModel: true)
+            if groundedSummaries.count >= 64,
+               let oldest = groundedSummaries.min(by: { $0.value.createdAt < $1.value.createdAt })?.key {
+                groundedSummaries.removeValue(forKey: oldest)
+            }
+            groundedSummaries[key] = CachedSummary(value: result, createdAt: now)
+            return result
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -191,12 +210,16 @@ enum SuzzmeIntelligenceProvider {
         #if os(iOS)
         return CompanionOnlyIntelligenceService()
         #else
+        #if canImport(SuzzmeLLMKit)
+        return HybridMacIntelligenceService.shared
+        #else
         #if canImport(FoundationModels)
         if #available(iOS 26.0, macOS 26.0, *) {
             return AppleIntelligenceService()
         }
         #endif
         return BasicIntelligenceService()
+        #endif
         #endif
     }
 

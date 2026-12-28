@@ -42,6 +42,8 @@ sources = [
     "Suzzme/DesignSystem/Components/SuzzmeFace.swift",
     "Suzzme/DesignSystem/Components/SuzzmeAssistantPresenceView.swift",
     "Suzzme/Platform/macOS/MacBackgroundPreparationView.swift",
+    "Suzzme/Core/Intelligence/MacFocusActivity.swift",
+    "Suzzme/Platform/macOS/MacNotchFocusView.swift",
 ]
 panel = "Suzzme/Platform/macOS/MacAssistantPresence.swift"
 identity_paths = [*sources, panel, fixture, "Validation/background-presence-preview.py"]

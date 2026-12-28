@@ -87,7 +87,7 @@ struct DayPlanFocusView: View {
                 HStack(spacing: SuzzmeTheme.Spacing.small) {
                     if let firstBlock = timeline.proposedFocusBlocks.first {
                         Button {
-                            environment.startFocusSession(for: firstBlock)
+                            environment.focusSession.start(for: firstBlock)
                         } label: {
                             Label("Focus on This Now", systemImage: "sparkles")
                         }
@@ -135,7 +135,7 @@ struct DayPlanFocusView: View {
     private func focusCard(for block: ProposedFocusBlock) -> some View {
         let isScheduled = environment.scheduledFocusBlockIDs.contains(block.id)
         let isWorking = isSchedulingID == block.id
-        let isFocusActive = environment.activeFocusActivity?.id == block.id
+        let isFocusActive = environment.focusSession.activity?.id == block.id
 
         SuzzmeCard {
             VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.small) {
@@ -146,7 +146,7 @@ struct DayPlanFocusView: View {
                             Circle()
                                 .fill(SuzzmeTheme.intelligencePrimary)
                                 .frame(width: 7, height: 7)
-                            Text("Active in Mac Notch · \(environment.activeFocusActivity?.remainingDescription ?? "")")
+                            Text("Active in Mac Notch · \(environment.focusSession.activity?.remainingDescription ?? "")")
                                 .font(.caption.weight(.bold))
                                 .foregroundStyle(SuzzmeTheme.intelligencePrimary)
                         }
@@ -204,7 +204,7 @@ struct DayPlanFocusView: View {
                 HStack(spacing: SuzzmeTheme.Spacing.small) {
                     if isFocusActive {
                         Button {
-                            environment.stopFocusSession()
+                            environment.focusSession.stop()
                         } label: {
                             Label("End Focus Session", systemImage: "stop.circle")
                         }
@@ -212,7 +212,7 @@ struct DayPlanFocusView: View {
                         .tint(SuzzmeTheme.warning)
                     } else {
                         Button {
-                            environment.startFocusSession(for: block)
+                            environment.focusSession.start(for: block)
                         } label: {
                             Label("Start Focus Now", systemImage: "sparkles")
                         }
@@ -265,11 +265,15 @@ struct DayPlanFocusView: View {
     }
 
     private func scheduleBlock(_ block: ProposedFocusBlock) {
+        guard let snapshot = environment.proactiveSnapshot?.dailyContext else {
+            scheduleError = "Refresh Today before adding focus time."
+            return
+        }
         isSchedulingID = block.id
         scheduleError = nil
         Task {
             defer { isSchedulingID = nil }
-            let success = await environment.scheduleFocusBlock(block)
+            let success = await environment.scheduleFocusBlock(block, reviewedSnapshot: snapshot)
             if !success {
                 scheduleError = "Couldn't add to Apple Calendar. Check Calendar permission in System Settings."
             }

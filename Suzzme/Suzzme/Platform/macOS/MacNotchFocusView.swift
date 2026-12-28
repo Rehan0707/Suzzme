@@ -16,8 +16,6 @@ struct MacNotchFocusView: View {
     let onStop: () -> Void
     let onOpenPlan: () -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         Group {
@@ -34,6 +32,7 @@ struct MacNotchFocusView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Suzzme Focus Session. \(activity.title). \(activity.remainingDescription)")
         .accessibilityIdentifier("suzzme-notch-focus-island")
+        .accessibilityValue(activity.isPaused ? "Paused" : "Focusing")
     }
 
     // MARK: - Compact Island Pill
@@ -43,7 +42,7 @@ struct MacNotchFocusView: View {
             onToggleExpand?()
         } label: {
             HStack(spacing: SuzzmeTheme.Spacing.small) {
-                SuzzmeFace(state: .understanding, color: SuzzmeTheme.intelligencePrimary, animation: .gentle)
+                SuzzmeFace(state: .idle, color: activity.isPaused ? SuzzmeTheme.warning : SuzzmeTheme.intelligencePrimary, animation: .minimal)
                     .frame(width: 22, height: 22)
                     .accessibilityHidden(true)
 
@@ -88,14 +87,14 @@ struct MacNotchFocusView: View {
     // MARK: - Expanded Focus Card
 
     private var expandedFocusCard: some View {
-        VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.small) {
+        VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.xs) {
             // Header: Status tag & Digital Timer
             HStack(alignment: .center) {
                 HStack(spacing: SuzzmeTheme.Spacing.xs) {
                     SuzzmeFace(
-                        state: activity.isPaused ? .idle : .understanding,
+                        state: .idle,
                         color: activity.isPaused ? SuzzmeTheme.warning : SuzzmeTheme.intelligencePrimary,
-                        animation: activity.isPaused ? .minimal : .gentle
+                        animation: .minimal
                     )
                     .frame(width: 20, height: 20)
                     Text(activity.isPaused ? "Focus Paused" : "Focus Session")
@@ -107,7 +106,8 @@ struct MacNotchFocusView: View {
                 Spacer()
 
                 Text(activity.formattedTimer)
-                    .font(.system(.title3, design: .monospaced).weight(.bold))
+                    .font(.system(.title3, design: .rounded).weight(.semibold))
+                    .monospacedDigit()
                     .foregroundStyle(.white)
                     .accessibilityLabel("\(activity.remainingDescription)")
             }
@@ -133,7 +133,7 @@ struct MacNotchFocusView: View {
                                 endPoint: .trailing
                             )
                         )
-                        .frame(width: max(proxy.size.width * CGFloat(activity.progress), 8), height: 5)
+                        .frame(width: proxy.size.width * CGFloat(activity.progress), height: 5)
                 }
             }
             .frame(height: 5)
@@ -144,7 +144,7 @@ struct MacNotchFocusView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     ForEach(activity.targetTasks.prefix(2), id: \.self) { task in
                         HStack(spacing: SuzzmeTheme.Spacing.xs) {
-                            Image(systemName: "checkmark.circle.fill")
+                            Image(systemName: "circle")
                                 .font(.caption2)
                                 .foregroundStyle(SuzzmeTheme.intelligencePrimary)
                             Text(task)
@@ -163,18 +163,21 @@ struct MacNotchFocusView: View {
             // Action Controls
             HStack(spacing: SuzzmeTheme.Spacing.xs) {
                 Button(action: onExtend) {
-                    Label("+5m Break", systemImage: "cup.and.saucer.fill")
+                    Label("5 min", systemImage: "plus")
                         .font(.caption)
+                        .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
                 }
                 .buttonStyle(.bordered)
                 .tint(.white)
                 .accessibilityIdentifier("suzzme-notch-focus-extend")
+                .accessibilityLabel("Add five minutes to focus")
                 .accessibilityHint("Adds 5 minutes to this focus window")
 
                 if let onTogglePause {
                     Button(action: onTogglePause) {
                         Label(activity.isPaused ? "Resume" : "Pause", systemImage: activity.isPaused ? "play.fill" : "pause.fill")
                             .font(.caption)
+                        .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
                     }
                     .buttonStyle(.bordered)
                     .tint(activity.isPaused ? SuzzmeTheme.intelligencePrimary : .white)
@@ -185,8 +188,9 @@ struct MacNotchFocusView: View {
                 Spacer()
 
                 Button(action: onOpenPlan) {
-                    Label("Day Plan", systemImage: "calendar.badge.clock")
+                    Label("Plan", systemImage: "calendar.badge.clock")
                         .font(.caption)
+                        .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
                 }
                 .buttonStyle(.bordered)
                 .tint(.white)
@@ -195,12 +199,15 @@ struct MacNotchFocusView: View {
                 Button(action: onStop) {
                     Text("Complete")
                         .font(.caption.weight(.semibold))
+                        .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(SuzzmeTheme.intelligencePrimary)
                 .accessibilityIdentifier("suzzme-notch-focus-stop")
             }
-            .padding(.top, 2)
+            .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
+            .controlSize(.regular)
+            .padding(.top, SuzzmeTheme.Spacing.xxs)
         }
         .padding(.horizontal, SuzzmeTheme.Spacing.medium)
         .padding(.vertical, SuzzmeTheme.Spacing.small)

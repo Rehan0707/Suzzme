@@ -72,10 +72,11 @@ Suzzme uses a smart, battery-friendly approach across your Apple devices:
 * 🗣️ **Ask Suzzme (Voice & Text)**: Chat naturally with Suzzme. Ask questions about your upcoming meetings, tasks, or notes using voice or keyboard.
 * 💻 **Mac Notch Companion**: Snaps right under the MacBook screen notch, with quick global shortcuts and menu bar access.
 * 📱 **iPhone Dynamic Island & Widgets**: Track voice conversations and summary updates directly on your Lock Screen and Dynamic Island.
-* 🔒 **100% Privacy-First**:
-  * Runs on-device AI — your private data stays on your hardware.
+* 🔒 **Privacy-First**:
+  * AI runs on your Mac. Raw messages, emails, notes, and files are not sent to Suzzme's servers.
+  * iPhone sharing is off by default. When you turn it on, your prepared summary (including short item titles and details) is stored in your Suzzme account so your iPhone can read it. It is protected by account access rules, but it is not end-to-end encrypted.
   * No continuous background tracking or audio recording.
-  * Never invents or hallucinates facts.
+  * Grounds summaries in the sources you allow and says when one couldn't be checked. AI can still make mistakes, so check important details.
   * Actions (like creating an event or reminder) always ask for your confirmation first.
 
 ---

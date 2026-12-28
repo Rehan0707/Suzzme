@@ -38,7 +38,8 @@ final class GmailAccountController: GmailAuthorizationProviding, GoogleIntegrati
             return "Google sign-in contains an incomplete client ID or return URL scheme."
         }
         let expectedReversedClientID = "com.googleusercontent.apps." + clientID.replacingOccurrences(of: ".apps.googleusercontent.com", with: "")
-        guard reversedClientID == expectedReversedClientID else {
+        guard reversedClientID == expectedReversedClientID,
+              GoogleNativeSignIn.hasCallback(for: clientID) else {
             return "Google sign-in’s return URL scheme does not match its client ID."
         }
         guard let firebaseClientID = FirebaseApp.app()?.options.clientID else {
@@ -55,7 +56,10 @@ final class GmailAccountController: GmailAuthorizationProviding, GoogleIntegrati
     var isConnected: Bool { emailAddress != nil && hasMetadataAccess }
 
     private var clientID: String? {
-        Bundle.main.object(forInfoDictionaryKey: "GIDClientID") as? String
+        if let cid = Bundle.main.object(forInfoDictionaryKey: "GIDClientID") as? String, !cid.isEmpty, !cid.contains("$(") {
+            return cid
+        }
+        return FirebaseApp.app()?.options.clientID
     }
 
     private var reversedClientID: String? {
@@ -67,7 +71,14 @@ final class GmailAccountController: GmailAuthorizationProviding, GoogleIntegrati
         #else
         let platformValue: String? = nil
         #endif
-        return platformValue ?? bundle.object(forInfoDictionaryKey: "GmailReversedClientID") as? String
+        if let val = platformValue ?? bundle.object(forInfoDictionaryKey: "GmailReversedClientID") as? String,
+           !val.isEmpty, !val.contains("$(") {
+            return val
+        }
+        if let cid = clientID, cid.hasSuffix(".apps.googleusercontent.com") {
+            return "com.googleusercontent.apps." + cid.replacingOccurrences(of: ".apps.googleusercontent.com", with: "")
+        }
+        return nil
     }
 
     func authorization() -> InformationHealthState {
@@ -81,9 +92,8 @@ final class GmailAccountController: GmailAuthorizationProviding, GoogleIntegrati
     }
 
     func restorePreviousSignIn() async {
-        guard !restoreAttempted else { return }
+        guard !restoreAttempted, isConfigured, !isConnecting else { return }
         restoreAttempted = true
-        guard isConfigured else { return }
         configureGoogleSignIn()
         let owner = generation
         await withCheckedContinuation { continuation in
@@ -93,7 +103,11 @@ final class GmailAccountController: GmailAuthorizationProviding, GoogleIntegrati
                 let grantedBodies = user?.grantedScopes?.contains(GmailScope.readonly) == true
                 Task { @MainActor in
                     guard self?.generation == owner else { continuation.resume(); return }
-                    self?.updateAccount(email: email, hasMetadataAccess: grantedMetadata, hasBodyAccess: grantedBodies)
+                    if email != nil {
+                        self?.updateAccount(email: email, hasMetadataAccess: grantedMetadata, hasBodyAccess: grantedBodies)
+                    } else {
+                        self?.restoreAttempted = false
+                    }
                     continuation.resume()
                 }
             }
@@ -101,9 +115,10 @@ final class GmailAccountController: GmailAuthorizationProviding, GoogleIntegrati
     }
 
     func handle(_ url: URL) {
-        guard isConfigured, let scheme = reversedClientID, url.scheme == scheme,
-              url.host == nil || url.host == "oauthredirect" else { return }
-        configureGoogleSignIn()
+        guard isConfigured, let scheme = reversedClientID,
+              url.scheme?.caseInsensitiveCompare(scheme) == .orderedSame else { return }
+        let host = url.host?.lowercased()
+        guard host == nil || host?.isEmpty == true || host == "oauthredirect" || host == "oauth2redirect" else { return }
         _ = GIDSignIn.sharedInstance.handle(url)
     }
 
@@ -236,7 +251,11 @@ final class GmailAccountController: GmailAuthorizationProviding, GoogleIntegrati
                         continuation.resume(throwing: InformationError.staleCycle)
                         return
                     }
-                    guard let token, grantedMetadata, (!needsBodies || grantedBodies) else {
+                    guard let token else {
+                        continuation.resume(throwing: InformationError.unavailable)
+                        return
+                    }
+                    guard grantedMetadata, (!needsBodies || grantedBodies) else {
                         self.invalidAuthorization = .authorizationExpired
                         self.updateAccount(email: email, hasMetadataAccess: grantedMetadata, hasBodyAccess: grantedBodies)
                         continuation.resume(throwing: InformationError.authorizationExpired)
@@ -339,10 +358,16 @@ final class GmailAccountController: GmailAuthorizationProviding, GoogleIntegrati
 
     private func configureGoogleSignIn() {
         guard isConfigured, let clientID else { return }
-        GIDSignIn.sharedInstance.configuration = GIDConfiguration(clientID: clientID)
+        GIDSignIn.sharedInstance.configuration = GoogleNativeSignIn.configuration(clientID: clientID)
     }
 
     func gmailSelection() -> GmailSelection? { currentAccountID.flatMap { GmailSelectionStore.load(accountID: $0) } }
+    var followUpDraftScope: String? {
+        guard let accountID = currentAccountID, authorization() == .healthy,
+              let selection = gmailSelection(), selection.includeBodies, gmailBodyAccess() else { return nil }
+        return GmailAccessGrant.namespace(for: accountID) + selection.prefix
+    }
+
     func gmailBodyAccess() -> Bool {
         isConfigured && !isConnecting && invalidAuthorization == nil
             && GIDSignIn.sharedInstance.currentUser?.grantedScopes?.contains(GmailScope.readonly) == true

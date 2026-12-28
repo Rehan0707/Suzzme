@@ -50,13 +50,36 @@ enum AccountSignInMessage {
         if nsError.domain == kGIDSignInErrorDomain {
             switch nsError.code {
             case -2: // kGIDSignInErrorCodeKeychain in GoogleSignIn.
-                return "Google could not save your sign-in to Keychain. This preview needs an Apple-signed build; you can use email sign-in meanwhile."
+                return "Google couldn’t save your sign-in to Keychain. Check the app’s Keychain access and try again."
             case -5: // kGIDSignInErrorCodeCanceled in GoogleSignIn.
                 return "Google sign-in was cancelled."
             default: break
             }
         }
         return "Sign-in could not be completed. Check your connection and try again."
+    }
+}
+
+/// Both app sign-in and an explicit source connection use the same OAuth
+/// client. The selected source still controls which additional scopes it asks for.
+@MainActor
+enum GoogleNativeSignIn {
+    static func configuration(clientID: String, bundle: Bundle = .main) -> GIDConfiguration {
+        let serverClientID = (bundle.object(forInfoDictionaryKey: "GIDServerClientID") as? String)
+            ?? bundle.url(forResource: "GoogleService-Info", withExtension: "plist")
+                .flatMap { NSDictionary(contentsOf: $0)?["SERVER_CLIENT_ID"] as? String }
+        return GIDConfiguration(clientID: clientID, serverClientID: serverClientID)
+    }
+
+    static func hasCallback(for clientID: String, bundle: Bundle = .main) -> Bool {
+        let suffix = ".apps.googleusercontent.com"
+        guard clientID.hasSuffix(suffix) else { return false }
+        let identifier = clientID.dropLast(suffix.count)
+        guard !identifier.isEmpty, !identifier.contains("$("), !identifier.contains("YOUR_") else { return false }
+        let scheme = "com.googleusercontent.apps.\(identifier)"
+        let urlTypes = bundle.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]] ?? []
+        return urlTypes.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }
+            .contains { $0.caseInsensitiveCompare(scheme) == .orderedSame }
     }
 }
 
@@ -75,6 +98,13 @@ enum GoogleAccountSignIn {
               let teamID = values[kSecCodeInfoTeamIdentifier as String] as? String,
               !teamID.isEmpty else { return false }
         #endif
+        guard let clientID = FirebaseApp.app()?.options.clientID
+            ?? (Bundle.main.object(forInfoDictionaryKey: "GIDClientID") as? String),
+              !clientID.isEmpty,
+              !clientID.contains("YOUR_"),
+              !clientID.contains("$(") else {
+            return false
+        }
         return true
     }
 
@@ -99,19 +129,27 @@ enum GoogleAccountSignIn {
         guard Bundle.main.bundleIdentifier == options.bundleID else {
             throw GoogleAccountSignInError.appIdentityMismatch
         }
-        GIDSignIn.sharedInstance.configuration = GIDConfiguration(clientID: clientID)
+        guard GoogleNativeSignIn.hasCallback(for: clientID) else {
+            throw GoogleAccountSignInError.configuration
+        }
+        GIDSignIn.sharedInstance.configuration = GoogleNativeSignIn.configuration(clientID: clientID)
 
         #if os(iOS)
-        guard let presenter = UIApplication.shared.connectedScenes
+        guard var presenter = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene })
+            .filter({ $0.activationState == .foregroundActive })
             .flatMap(\.windows)
             .first(where: \.isKeyWindow)?.rootViewController else {
             throw GoogleAccountSignInError.presentation
+        }
+        while let presented = presenter.presentedViewController, !presented.isBeingDismissed {
+            presenter = presented
         }
         let result = try await GIDSignIn.sharedInstance.signIn(withPresenting: presenter)
         #elseif os(macOS)
         guard let window = NSApplication.shared.keyWindow
             ?? NSApplication.shared.mainWindow
+            ?? NSApplication.shared.windows.first(where: { $0.isVisible && $0.canBecomeKey })
             ?? NSApplication.shared.windows.first(where: \.isVisible) else {
             throw GoogleAccountSignInError.presentation
         }
@@ -127,4 +165,5 @@ enum GoogleAccountSignIn {
         )
         return try await Auth.auth().signIn(with: credential).user
     }
+
 }

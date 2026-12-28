@@ -34,7 +34,7 @@ private struct SystemProactiveNotificationCenter: ProactiveNotificationCenter {
         content.body = notification.body
         content.sound = .default
         content.interruptionLevel = notification.summaryTime == nil ? .timeSensitive : .active
-        if notification.summaryTime != nil { content.userInfo = ["suzzme.destination": "daily-summary"] }
+        content.userInfo = ["suzzme.destination": notification.summaryTime == nil ? "today" : "daily-summary"]
         let trigger: UNNotificationTrigger = notification.summaryTime.map {
             UNCalendarNotificationTrigger(dateMatching: $0, repeats: true)
         } ?? UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
@@ -56,15 +56,20 @@ actor ProactiveNotificationDelivery {
     private var summaryPreferences: ProactivePreferences?
     private var summaryRevision = 0
     private var summaryTimeZoneIdentifier = TimeZone.current.identifier
+    private var summaryFollowsLocalTime = true
+    private var summaryBody: String?
     private var reconcilingSummary = false
     private var installedSummary: String?
     private(set) var summaryNotificationsAuthorized = false
 
     /// The OS delivers a private reminder, not a claim that fresh intelligence
     /// ran while suspended. Opening it refreshes the existing summary engine.
-    func reconcileSummary(_ preferences: ProactivePreferences, timeZone: TimeZone = .current) async throws {
+    func reconcileSummary(_ preferences: ProactivePreferences, timeZone: TimeZone = .current,
+                          followsLocalTime: Bool = true, body: String? = nil) async throws {
         summaryPreferences = preferences.validated()
         summaryTimeZoneIdentifier = timeZone.identifier
+        summaryFollowsLocalTime = followsLocalTime
+        summaryBody = body
         summaryRevision += 1
         guard !reconcilingSummary else { return }
         reconcilingSummary = true
@@ -75,18 +80,18 @@ actor ProactiveNotificationDelivery {
             let pending = await center.pendingIdentifiers()
             guard owner == summaryRevision else { continue }
             summaryNotificationsAuthorized = authorized
-            let signature = "\(desired.briefingHour):\(desired.briefingMinute):\(summaryTimeZoneIdentifier)"
+            let signature = "\(desired.briefingHour):\(desired.briefingMinute):\(summaryTimeZoneIdentifier):\(summaryFollowsLocalTime):\(summaryBody ?? "")"
             if !desired.dailyBriefingEnabled || !authorized {
                 await center.remove([Self.summaryIdentifier])
                 installedSummary = nil
             } else if installedSummary != signature || !pending.contains(Self.summaryIdentifier) {
                 await center.remove([Self.summaryIdentifier])
                 var components = DateComponents()
-                // No fixed timezone/UTC offset: the system follows current local time.
+                if !summaryFollowsLocalTime { components.timeZone = TimeZone(identifier: summaryTimeZoneIdentifier) }
                 components.hour = desired.briefingHour; components.minute = desired.briefingMinute
                 do {
                     try await center.add(.init(identifier: Self.summaryIdentifier, title: "Suzzme",
-                        body: "Take a moment for your Daily Summary. Open Suzzme to check your day.", summaryTime: components))
+                        body: summaryBody ?? "Take a moment for your Daily Summary. Open Suzzme to check your day.", summaryTime: components))
                     installedSummary = signature
                 } catch {
                     installedSummary = nil
@@ -146,32 +151,42 @@ actor ProactiveNotificationDelivery {
 /// Retained by AppEnvironment. This delegate only routes an OS notification
 /// tap; it neither starts voice nor gives any action authorization.
 @MainActor final class SummaryNotificationNavigation: NSObject, UNUserNotificationCenterDelegate {
+    enum Destination: String {
+        case today
+        case dailySummary = "daily-summary"
+        case preparedReview = "prepared-review"
+    }
     static let opened = Notification.Name("suzzme.dailySummary.notificationOpened")
     private static let pendingKey = "suzzme.dailySummary.notificationPending"
     override init() {
         super.init()
         UNUserNotificationCenter.current().delegate = self
     }
-    static func consumeOpen() -> Bool {
+    static func consumeOpen() -> Destination? {
         let defaults = UserDefaults.standard
-        let pending = defaults.bool(forKey: pendingKey)
+        let pending = defaults.string(forKey: pendingKey).flatMap(Destination.init(rawValue:))
+            ?? (defaults.bool(forKey: pendingKey) ? .dailySummary : nil)
         defaults.removeObject(forKey: pendingKey)
         return pending
     }
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        guard (response.notification.request.identifier == ProactiveNotificationDelivery.summaryIdentifier
-               || response.notification.request.content.userInfo["suzzme.destination"] as? String == "daily-summary"),
-              response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        let request = response.notification.request
+        let destination = (request.content.userInfo["suzzme.destination"] as? String).flatMap(Destination.init(rawValue:))
+            ?? (request.identifier == ProactiveNotificationDelivery.summaryIdentifier ? .dailySummary : nil)
+        guard let destination else { return }
         await MainActor.run {
-            UserDefaults.standard.set(true, forKey: Self.pendingKey)
+            UserDefaults.standard.set(destination.rawValue, forKey: Self.pendingKey)
             NotificationCenter.default.post(name: Self.opened, object: nil)
         }
     }
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         #if os(iOS)
-        if notification.request.content.userInfo["suzzme.destination"] as? String == "daily-summary" {
-            await MainActor.run { NotificationCenter.default.post(name: CompanionPushRegistration.received, object: nil) }
-            return [] // The system Live Activity is the foreground status surface.
+        if let destination = notification.request.content.userInfo["suzzme.destination"] as? String,
+           destination == Destination.dailySummary.rawValue || destination == Destination.preparedReview.rawValue {
+            await MainActor.run { NotificationCenter.default.post(name: CompanionPushRegistration.received, object: destination) }
+            if destination == Destination.preparedReview.rawValue { return [.banner, .sound] }
+            return notification.request.identifier == ProactiveNotificationDelivery.summaryIdentifier ? [.banner, .sound] : []
         }
         #endif
         return [.banner, .sound]

@@ -153,98 +153,125 @@ private struct SuzzmeConversationBubbleGlass: ViewModifier {
     }
 }
 
-struct SuzzmeAssistantComposer: View {
+struct SuzzmeAssistantComposer<Accessories: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Binding var text: String
     let isProcessing: Bool
-    let voiceTitle: String
-    let voiceSymbol: String
-    let onVoice: () -> Void
     let onSend: () -> Void
     var onCancel: (() -> Void)? = nil
     var isEnabled = true
-    var showsVoiceButton = true
     var focusInput = false
     var focusRequest: UUID? = nil
     var externalFocus: FocusState<Bool>.Binding? = nil
+    let accessories: Accessories
     @FocusState private var isFocused: Bool
 
-    init(text: Binding<String>, isProcessing: Bool, voiceTitle: String, voiceSymbol: String,
-         onVoice: @escaping () -> Void, onSend: @escaping () -> Void,
-         onCancel: (() -> Void)? = nil, isEnabled: Bool = true, showsVoiceButton: Bool = true,
-         focusInput: Bool = false, focusRequest: UUID? = nil, externalFocus: FocusState<Bool>.Binding? = nil) {
+    init(text: Binding<String>, isProcessing: Bool, onSend: @escaping () -> Void,
+         onCancel: (() -> Void)? = nil, isEnabled: Bool = true,
+         focusInput: Bool = false, focusRequest: UUID? = nil, externalFocus: FocusState<Bool>.Binding? = nil,
+         @ViewBuilder accessories: () -> Accessories) {
         _text = text
         self.isProcessing = isProcessing
-        self.voiceTitle = voiceTitle
-        self.voiceSymbol = voiceSymbol
-        self.onVoice = onVoice
         self.onSend = onSend
         self.onCancel = onCancel
         self.isEnabled = isEnabled
-        self.showsVoiceButton = showsVoiceButton
         self.focusInput = focusInput
         self.focusRequest = focusRequest
         self.externalFocus = externalFocus
+        self.accessories = accessories()
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.small) {
-            HStack(alignment: .bottom, spacing: SuzzmeTheme.Spacing.small) {
-                TextField(
-                    dynamicTypeSize.isAccessibilitySize ? "Question" : "Ask Suzzme or follow up",
-                    text: $text,
-                    axis: .vertical
-                )
-                .font(.body)
-                .lineLimit(1...4)
-                .textFieldStyle(.plain)
-                .focused(externalFocus ?? $isFocused)
-                .disabled(!isEnabled)
-                .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
-                .accessibilityLabel("Question for Suzzme")
-                .accessibilityIdentifier("suzzme-assistant-input")
-                .submitLabel(.send)
-                .onSubmit(send)
-
-                Button {
-                    if isProcessing { onCancel?() } else { send() }
-                } label: {
-                    Image(systemName: isProcessing ? "stop.fill" : "arrow.up")
-                        .font(.body.weight(.semibold))
-                        .frame(minWidth: SuzzmeTheme.Layout.touchTarget, minHeight: SuzzmeTheme.Layout.touchTarget)
-                }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.circle)
-                .tint(SuzzmeTheme.intelligencePrimary)
-                .suzzmeProminentContrast()
-                .accessibilityLabel(isProcessing ? "Cancel request" : "Send question")
-                .accessibilityIdentifier("suzzme-assistant-submit")
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(isProcessing ? onCancel == nil : !isEnabled || normalizedText.isEmpty)
-            }
-            .padding(SuzzmeTheme.Spacing.small)
-            .suzzmeGlassControlSurface(cornerRadius: SuzzmeTheme.Radius.card,
-                                       tint: SuzzmeTheme.intelligencePrimary.opacity(0.12))
-            .overlay {
-                RoundedRectangle(cornerRadius: SuzzmeTheme.Radius.card, style: .continuous)
-                    .strokeBorder(
-                        contrast == .increased || hasFocus ? SuzzmeTheme.textSecondary : SuzzmeTheme.separator,
-                        lineWidth: contrast == .increased || hasFocus ? SuzzmeTheme.hairline * 2 : SuzzmeTheme.hairline
-                    )
-            }
-
-            if showsVoiceButton {
-                Button(action: onVoice) {
-                    Label(voiceTitle, systemImage: voiceSymbol)
-                        .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
-                }
-                .buttonStyle(.bordered)
-                .disabled(!isEnabled)
-            }
+        VStack(alignment: .leading, spacing: 0) {
+            #if os(macOS)
+            inputRow
+                .padding(.leading, SuzzmeTheme.Spacing.medium)
+                .padding(.trailing, SuzzmeTheme.Spacing.xxs)
+            accessories
+                .padding(.horizontal, SuzzmeTheme.Spacing.xs)
+            #else
+            inputRow.padding(SuzzmeTheme.Spacing.small)
+            accessories
+            #endif
         }
+        #if os(macOS)
+        .background(SuzzmeTheme.surface, in: RoundedRectangle(cornerRadius: SuzzmeTheme.Radius.card))
+        #else
+        .suzzmeGlassControlSurface(cornerRadius: SuzzmeTheme.Radius.card,
+                                   tint: SuzzmeTheme.intelligencePrimary.opacity(hasFocus ? 0.16 : 0.04))
+        #endif
+        .overlay {
+            RoundedRectangle(cornerRadius: SuzzmeTheme.Radius.card, style: .continuous)
+                .strokeBorder(
+                    contrast == .increased || hasFocus ? SuzzmeTheme.textSecondary : SuzzmeTheme.separator,
+                    lineWidth: contrast == .increased || hasFocus ? SuzzmeTheme.hairline * 2 : SuzzmeTheme.hairline
+                )
+                .allowsHitTesting(false)
+        }
+        .animation(SuzzmeTheme.Motion.feedback(reduceMotion: reduceMotion), value: hasFocus)
         .onAppear { if focusInput && isEnabled && !isProcessing { setFocus(true) } }
         .onChange(of: focusRequest) { _, _ in if isEnabled && !isProcessing { setFocus(true) } }
+    }
+
+    private var inputRow: some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .trailing, spacing: SuzzmeTheme.Spacing.small))
+            : AnyLayout(HStackLayout(alignment: .bottom, spacing: SuzzmeTheme.Spacing.small))
+        return layout {
+            TextField(
+                dynamicTypeSize.isAccessibilitySize ? "Question" : "Ask Suzzme or follow up",
+                text: $text,
+                axis: .vertical
+            )
+            .font(.body)
+            .lineLimit(1...4)
+            .textFieldStyle(.plain)
+            .focused(externalFocus ?? $isFocused)
+            .disabled(!isEnabled)
+            .frame(maxWidth: .infinity, minHeight: SuzzmeTheme.Layout.touchTarget, alignment: .leading)
+            .accessibilityLabel("Question for Suzzme")
+            .accessibilityIdentifier("suzzme-assistant-input")
+            .submitLabel(.send)
+            .onSubmit(send)
+
+            sendButton
+        }
+    }
+
+    private var canSubmit: Bool {
+        isProcessing ? onCancel != nil : isEnabled && !normalizedText.isEmpty
+    }
+
+    private var sendButton: some View {
+        Button {
+            if isProcessing { onCancel?() } else { send() }
+        } label: {
+            Image(systemName: isProcessing ? "stop.fill" : "arrow.up")
+                #if os(macOS)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(canSubmit ? .white : SuzzmeTheme.textSecondary)
+                .frame(width: SuzzmeTheme.Layout.symbolColumn, height: SuzzmeTheme.Layout.symbolColumn)
+                .background(canSubmit ? SuzzmeTheme.intelligencePrimary : SuzzmeTheme.controlFill, in: Circle())
+                #else
+                .font(.body.weight(.semibold))
+                #endif
+                .frame(minWidth: SuzzmeTheme.Layout.touchTarget, minHeight: SuzzmeTheme.Layout.touchTarget)
+                .contentShape(Rectangle())
+        }
+        #if os(macOS)
+        .buttonStyle(.plain)
+        #else
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.circle)
+        .tint(SuzzmeTheme.intelligencePrimary)
+        .suzzmeProminentContrast()
+        #endif
+        .accessibilityLabel(isProcessing ? "Cancel request" : "Send question")
+        .accessibilityIdentifier("suzzme-assistant-submit")
+        .keyboardShortcut(.return, modifiers: .command)
+        .disabled(!canSubmit)
     }
 
     private var normalizedText: String {
@@ -265,6 +292,8 @@ struct SuzzmeAssistantComposer: View {
 struct SuzzmeAssistantConversationScroll<Content: View>: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Binding var followsConversation: Bool
+    var presenceActive = false
+    var presenceAnimation: SuzzmePresenceAnimation = .gentle
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -284,7 +313,7 @@ struct SuzzmeAssistantConversationScroll<Content: View>: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .scrollBounceBehavior(.basedOnSize)
-        .background(SuzzmeTheme.pageBackground)
+        .background { SuzzmePresenceBackdrop(active: presenceActive, animation: presenceAnimation) }
     }
 
     @ViewBuilder private var conversationEnd: some View {

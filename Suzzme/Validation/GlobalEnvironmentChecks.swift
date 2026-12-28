@@ -269,13 +269,14 @@ extension AppEnvironment {
         await environment.cancelVoiceSession()
         let earlyRelease = UUID()
         environment.seedPreparingVoiceForEnvironmentCheck(earlyRelease)
-        await environment.endGlobalPushToTalk(token: earlyRelease)
-        check(environment.presentedResponse == environment.voice.message
-              && environment.presentedResponse != "Getting ready to listen…" && !environment.invocation.isActive,
-              "release before capture replaces owned preparation with the actual voice failure")
+        environment.endGlobalPushToTalk(token: earlyRelease)
+        check(environment.presentedResponse == nil && !environment.invocation.isActive
+              && environment.currentInteractionID == nil && environment.voice.sessionID != earlyRelease
+              && !environment.voice.isListening && environment.voice.finalizedSessionID == nil,
+              "release before capture quietly retires the owned preparation")
         let laterRequest = UUID()
         environment.seedPreparingVoiceForEnvironmentCheck(laterRequest)
-        await environment.endGlobalPushToTalk(token: earlyRelease)
+        environment.endGlobalPushToTalk(token: earlyRelease)
         check(environment.currentInteractionID == laterRequest && environment.presentedResponse == "Getting ready to listen…"
               && environment.invocation.isActive,
               "late release cannot clear the newer request's wake presentation")

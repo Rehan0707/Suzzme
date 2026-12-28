@@ -76,6 +76,38 @@ struct Step8Checks {
         var utc = Calendar(identifier: .gregorian); utc.timeZone = TimeZone(secondsFromGMT: 0)!
         let planner = SuzzmeActionPlanner(calendar: utc)
         let request = UUID()
+        do {
+            let slot = DateInterval(start: fixed, duration: 1500)
+            func blocks(_ start: TimeInterval, _ end: TimeInterval, id: String? = nil, moving: String? = nil,
+                        free: Bool = false, cancelled: Bool = false) -> Bool {
+                SuzzmeActionPolicy.blocksSlot(slot, moving: moving, eventID: id,
+                                              start: fixed.addingTimeInterval(start), end: fixed.addingTimeInterval(end),
+                                              cancelled: cancelled, free: free)
+            }
+            expect(blocks(-60, 300), "new event blocks suggested focus time even with no event ID")
+            expect(blocks(1450, 1800, id: "new"), "meeting added at end of window")
+            expect(!blocks(-60, 0) && !blocks(1500, 2400), "adjacent events do not conflict")
+            expect(!blocks(1, 200, free: true) && !blocks(1, 200, cancelled: true), "free or cancelled events ignored")
+            expect(!blocks(1, 200, id: "original", moving: "original"), "move ignores original event")
+            expect(blocks(1, 200, id: "other", moving: "original"), "move respects unrelated events")
+            let focus = SuzzmeCalendarAction(title: "Focus", startDate: slot.start, endDate: slot.end, requiresFreeSlot: true)
+            func validate(_ action: SuzzmeCalendarAction, _ operation: SuzzmeCapabilityOperation) throws {
+                try SuzzmeActionPolicy.validate(.init(requestID: UUID(), capability: .calendar,
+                    operation: operation, payload: .calendar(action), risk: .consequentialWrite))
+            }
+            try validate(focus, .create)
+            var invalid = focus
+            invalid.targetIdentifier = "existing"
+            do { try validate(invalid, .create); expect(false, "create cannot exclude a busy event") }
+            catch SuzzmeCapabilityError.malformedPlan { expect(true, "create cannot exclude a busy event") }
+            do { try validate(invalid, .update); expect(false, "move requires a fingerprint") }
+            catch SuzzmeCapabilityError.malformedPlan { expect(true, "move requires a fingerprint") }
+            invalid.expectedFingerprint = "v1"
+            try validate(invalid, .update)
+            invalid.endDate = nil
+            do { try validate(invalid, .update); expect(false, "window needs an end") }
+            catch SuzzmeCapabilityError.malformedPlan { expect(true, "window needs an end") }
+        }
         let cases: [(String, SuzzmeCapabilityID, SuzzmeCapabilityOperation)] = [
             ("Remind me to practice DSA tonight at 8 PM", .reminders, .create),
             ("Move Practice DSA reminder to 9 PM", .reminders, .update),

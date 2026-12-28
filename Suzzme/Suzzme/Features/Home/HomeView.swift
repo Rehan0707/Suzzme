@@ -19,6 +19,8 @@ struct HomeView: View {
     @State private var isWaking = false
     @State private var lastMascotActivity = Date.now
     #if os(macOS)
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorScheme) private var scheme
     @State private var lastPointerPosition: CGPoint?
     #endif
 
@@ -86,29 +88,13 @@ struct HomeView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: SuzzmeTheme.Spacing.extraLarge) {
-                homeLayout
-                if dynamicTypeSize.isAccessibilitySize { composer }
-            }
-                .padding(.horizontal, SuzzmeTheme.Layout.pageInset)
-                .padding(.vertical, SuzzmeTheme.Spacing.extraLarge)
-                .frame(maxWidth: SuzzmeTheme.Layout.workspaceWidth)
-                .frame(maxWidth: .infinity)
+        Group {
+            #if os(macOS)
+            desktopHome
+            #else
+            mobileHome
+            #endif
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !dynamicTypeSize.isAccessibilitySize {
-              composer
-                .padding(.horizontal, SuzzmeTheme.Layout.compactInset)
-                .padding(.vertical, SuzzmeTheme.Spacing.small)
-                .frame(maxWidth: SuzzmeTheme.Layout.readingWidth)
-                .frame(maxWidth: .infinity)
-                .background(SuzzmeTheme.pageBackground)
-            }
-        }
-        .background(SuzzmeTheme.pageBackground)
         .navigationDestination(isPresented: $showsAssistant) {
             AskSuzzmeView(initialText: submittedDraft,
                           focusInput: !submittedDraft.isEmpty,
@@ -150,6 +136,215 @@ struct HomeView: View {
         }
         #endif
     }
+
+    #if os(macOS)
+    private var desktopHome: some View {
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(spacing: SuzzmeTheme.Spacing.large) {
+                    Spacer(minLength: 0)
+                    VStack(spacing: SuzzmeTheme.Spacing.small) {
+                        mascot
+                        Text(greeting)
+                            .font(.largeTitle.weight(.semibold))
+                            .multilineTextAlignment(.center)
+                            .accessibilityAddTraits(.isHeader)
+                        if environment.presenceState != .idle {
+                            Text(SuzzmeAssistantPresentation.make(for: environment.presenceState).systemStatus)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    desktopComposer
+                    desktopLinks
+                    Spacer(minLength: SuzzmeTheme.Spacing.hero)
+                }
+                .padding(.horizontal, SuzzmeTheme.Layout.pageInset)
+                .padding(.vertical, SuzzmeTheme.Spacing.large)
+                .frame(maxWidth: SuzzmeTheme.Layout.readingWidth + SuzzmeTheme.Spacing.hero)
+                .frame(maxWidth: .infinity, minHeight: geometry.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .background { MacWorkspaceCanvas() }
+    }
+
+    private var desktopComposer: some View {
+        VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.medium) {
+            questionField
+                .font(.title3)
+                .padding(.horizontal, SuzzmeTheme.Spacing.small)
+                .padding(.top, SuzzmeTheme.Spacing.xs)
+                .frame(minHeight: SuzzmeTheme.Layout.rowMinimum + SuzzmeTheme.Spacing.large, alignment: .topLeading)
+                .contentShape(Rectangle())
+                .onTapGesture { composerFocused = true }
+            HStack(spacing: SuzzmeTheme.Spacing.small) {
+                Button { showsContext = true } label: {
+                    HStack(spacing: SuzzmeTheme.Spacing.xs) {
+                        Image(systemName: "plus.circle")
+                        Text("Context")
+                        Image(systemName: "chevron.down").font(.caption2)
+                    }
+                    .font(.body.weight(.medium))
+                    .padding(.horizontal, SuzzmeTheme.Spacing.small)
+                    .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("Choose context")
+                .help("Choose what Suzzme can use")
+                Spacer(minLength: 0)
+                if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button(action: talk) {
+                        HStack(spacing: SuzzmeTheme.Spacing.xs) {
+                            Label("Talk to Suzzme", systemImage: "mic.fill")
+                            if !dynamicTypeSize.isAccessibilitySize { shortcut("⇧⌘T") }
+                        }
+                        .font(.headline)
+                        .padding(.horizontal, SuzzmeTheme.Spacing.medium)
+                        .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
+                        .background(SuzzmeTheme.controlFill, in: Capsule())
+                    }
+                    .buttonStyle(SuzzmeWorkspaceButtonStyle())
+                    .help("Talk to Suzzme (⇧⌘T)")
+                    .accessibilityIdentifier("suzzme-home-talk")
+                } else {
+                    voiceButton
+                    Button(action: send) {
+                        HStack(spacing: SuzzmeTheme.Spacing.xs) {
+                            Text("Send").font(.headline)
+                            shortcut("⌘↩")
+                        }
+                        .padding(.horizontal, SuzzmeTheme.Spacing.medium)
+                        .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
+                        .background(SuzzmeTheme.controlFill, in: Capsule())
+                    }
+                    .buttonStyle(SuzzmeWorkspaceButtonStyle())
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .accessibilityLabel("Send question")
+                }
+            }
+        }
+        .padding(SuzzmeTheme.Spacing.medium)
+        .background {
+            let shape = RoundedRectangle(cornerRadius: SuzzmeTheme.Radius.largeSurface, style: .continuous)
+            if opaque || contrast == .increased {
+                shape.fill(SuzzmeTheme.backgroundSecondary)
+            } else {
+                shape.fill(.thinMaterial)
+                shape.fill(Color.white.opacity(scheme == .dark ? 0.055 : 0.42))
+                shape.fill(Color.cyan.opacity(0.04))
+            }
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: SuzzmeTheme.Radius.largeSurface, style: .continuous)
+                .strokeBorder(contrast == .increased ? Color.primary : (composerFocused ? SuzzmeTheme.controlAccent.opacity(0.65) : Color.white.opacity(0.18)))
+                .allowsHitTesting(false)
+        }
+        .shadow(color: .black.opacity(0.08), radius: 18, y: 8)
+        .animation(SuzzmeTheme.Motion.feedback(reduceMotion: reduceMotion), value: composerFocused)
+        .dropDestination(for: String.self) { values, _ in appendDrop(values) }
+    }
+
+    private func shortcut(_ keys: String) -> some View {
+        Text(keys).font(.caption.weight(.medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, SuzzmeTheme.Spacing.xxs)
+            .padding(.vertical, 2)
+            .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(SuzzmeTheme.separator) }
+            .accessibilityHidden(true)
+    }
+
+    private var desktopLinks: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { timeline in
+            let summary = currentSummary(at: timeline.date)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: SuzzmeTheme.Spacing.small) { quickActions(summary) }
+                VStack(spacing: SuzzmeTheme.Spacing.xs) { quickActions(summary) }
+            }
+        }
+    }
+
+    @ViewBuilder private func quickActions(_ summary: ProactiveBriefing?) -> some View {
+        Button { router.selection = .today } label: {
+            Label("Today", systemImage: "sun.max")
+        }
+        .help(todayMessage)
+        .accessibilityIdentifier("suzzme-home-today")
+        .buttonStyle(DesktopShortcutStyle())
+        Button(action: summarizeMyDay) {
+            if environment.isPreparingBriefing {
+                HStack(spacing: SuzzmeTheme.Spacing.xs) {
+                    ProgressView().controlSize(.small)
+                    Text("Summarizing…")
+                }
+            } else {
+                Label("Summarize my day", systemImage: "text.alignleft")
+            }
+        }
+        .accessibilityLabel("Summarize my day")
+        .accessibilityIdentifier("suzzme-home-summarize-day")
+        .disabled(environment.isPreparingBriefing)
+        .buttonStyle(DesktopShortcutStyle())
+        if let summary {
+            Button { router.selection = .briefing } label: {
+                Label("Daily Summary", systemImage: summary.isPartial ? "exclamationmark.circle" : "doc.text")
+            }
+            .buttonStyle(DesktopShortcutStyle())
+            .accessibilityIdentifier("suzzme-home-briefing")
+            .help(summary.isPartial ? "Some sources couldn’t be checked" : "Read your summary")
+            Button { Task { await environment.speakCurrentBriefing() } } label: {
+                Label(environment.voice.isSpeaking ? "Stop" : "Listen to digest",
+                      systemImage: environment.voice.isSpeaking ? "stop.fill" : "play.fill")
+            }
+            .buttonStyle(DesktopShortcutStyle())
+        }
+    }
+
+    private struct DesktopShortcutStyle: ButtonStyle {
+        @State private var hover = false
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .font(.body.weight(.medium))
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, SuzzmeTheme.Spacing.small)
+                .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
+                .foregroundStyle(hover ? Color.primary : Color.secondary)
+                .background(SuzzmeTheme.controlFill.opacity(hover || configuration.isPressed ? 1 : 0), in: Capsule())
+                .contentShape(Capsule())
+                .onHover { hover = $0 }
+        }
+    }
+    #else
+    private var mobileHome: some View {
+        ScrollView {
+            VStack(spacing: SuzzmeTheme.Spacing.large) {
+                homeLayout
+                if dynamicTypeSize.isAccessibilitySize { composer }
+            }
+                .padding(.horizontal, SuzzmeTheme.Layout.pageInset)
+                .padding(.vertical, SuzzmeTheme.Spacing.large)
+                .frame(maxWidth: SuzzmeTheme.Layout.workspaceWidth)
+                .frame(maxWidth: .infinity)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !dynamicTypeSize.isAccessibilitySize {
+              composer
+                .padding(.horizontal, SuzzmeTheme.Layout.compactInset)
+                .padding(.vertical, SuzzmeTheme.Spacing.small)
+                .frame(maxWidth: SuzzmeTheme.Layout.readingWidth)
+                .frame(maxWidth: .infinity)
+                .background(SuzzmeTheme.pageBackground)
+            }
+        }
+        .background {
+            SuzzmePresenceBackdrop(active: composerFocused || environment.presenceState != .idle,
+                                     animation: environment.invocation.presenceAnimation)
+        }
+    }
+    #endif
 
     private var restingMessage: String {
         #if os(macOS)
@@ -198,26 +393,7 @@ struct HomeView: View {
         }
     }
 
-    @ViewBuilder private var homeLayout: some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(spacing: SuzzmeTheme.Spacing.extraLarge) { companion; dayLinks }
-        } else {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .center, spacing: SuzzmeTheme.Spacing.extraLarge) {
-                    companion.frame(minWidth: SuzzmeTheme.Layout.primaryColumnMinimum)
-                    dayLinks.frame(width: SuzzmeTheme.Layout.secondaryColumnMinimum)
-                }
-                VStack(spacing: SuzzmeTheme.Spacing.extraLarge) {
-                    companion
-                    dayLinks
-                }
-                .frame(maxWidth: SuzzmeTheme.Layout.companionWidth)
-            }
-        }
-    }
-
-    private var companion: some View {
-        VStack(spacing: SuzzmeTheme.Spacing.medium) {
+    private var mascot: some View {
             SuzzmeMascot(
                 state: environment.presenceState,
                 size: SuzzmeTheme.Layout.companionFace,
@@ -229,9 +405,33 @@ struct HomeView: View {
                 accessibilityLabel: isResting ? "Wake Suzzme" : "Talk to Suzzme",
                 onTap: mascotTapped
             )
+    }
+
+    @ViewBuilder private var homeLayout: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(spacing: SuzzmeTheme.Spacing.large) { companion; dayLinks }
+                .frame(maxWidth: SuzzmeTheme.Layout.readingWidth)
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: SuzzmeTheme.Spacing.large) {
+                    companion.frame(minWidth: SuzzmeTheme.Layout.primaryColumnMinimum)
+                    dayLinks.frame(width: SuzzmeTheme.Layout.secondaryColumnMinimum)
+                }
+                VStack(spacing: SuzzmeTheme.Spacing.large) {
+                    companion
+                    dayLinks
+                }
+                .frame(maxWidth: SuzzmeTheme.Layout.readingWidth)
+            }
+        }
+    }
+
+    private var companion: some View {
+        VStack(spacing: SuzzmeTheme.Spacing.medium) {
+            mascot
             VStack(spacing: SuzzmeTheme.Spacing.xs) {
                 Text(greeting)
-                    .font(.title.weight(.semibold))
+                    .font(SuzzmeTheme.Typography.display)
                     .accessibilityAddTraits(.isHeader)
                 Text("What’s on your mind?")
                     .font(.body).foregroundStyle(SuzzmeTheme.textSecondary)
@@ -259,7 +459,7 @@ struct HomeView: View {
             .help("Talk to Suzzme (⇧⌘T)")
             .accessibilityIdentifier("suzzme-home-talk")
         }
-        .padding(.vertical, SuzzmeTheme.Spacing.large)
+        .padding(.vertical, SuzzmeTheme.Spacing.medium)
         .frame(maxWidth: .infinity)
     }
 
@@ -268,19 +468,58 @@ struct HomeView: View {
         TimelineView(.periodic(from: .now, by: 60)) { timeline in
           VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.small) {
             HStack {
-                Text("Your day").font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Text("Your day")
+                    .font(SuzzmeTheme.Typography.metadata)
+                    .tracking(SuzzmeTheme.Typography.metadataTracking)
+                    .textCase(.uppercase)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
                 Text(Date.now, format: .dateTime.month(.abbreviated).day())
-                    .font(.caption).foregroundStyle(SuzzmeTheme.textSecondary)
+                    .font(SuzzmeTheme.Typography.metadata)
+                    .foregroundStyle(SuzzmeTheme.textSecondary)
             }
-            homeLink("What matters today", symbol: "sun.max", message: todayMessage, destination: .today)
-            let summary = currentSummary(at: timeline.date)
-            homeLink("Daily Summary", symbol: "text.alignleft",
-                     message: summary?.narration ?? "A little perspective on your day, when you need it.",
-                     destination: .briefing, note: summary?.isPartial == true ? "Some sources couldn’t be checked" : nil)
-            homeLink("Plan My Day", symbol: "calendar.badge.clock",
-                     message: "Timeline and proposed focus time for today.",
-                     destination: .briefing)
+            SuzzmeCard {
+                VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.xs) {
+                    homeLink("What matters today", symbol: "sun.max", message: todayMessage, destination: .today)
+                    Divider()
+                    let summary = currentSummary(at: timeline.date)
+                    homeLink("Daily Summary", symbol: "text.alignleft",
+                             message: summary.map { ProactiveIntelligenceEngine.cleanNarrationForDisplay($0.narration, limitations: $0.healthLimitations, for: $0.createdAt) } ?? "Read or listen to your briefing.",
+                             destination: .briefing, note: summary?.isPartial == true ? "Some sources couldn’t be checked" : nil)
+                    if let summary {
+                        let digestScript = MorningDigestComposer.compose(
+                            from: summary,
+                            profileName: profileName.isEmpty ? nil : profileName
+                        )
+                        Divider()
+                        HStack(spacing: SuzzmeTheme.Spacing.small) {
+                            Image(systemName: environment.voice.isSpeaking ? "waveform" : "sparkles")
+                                .foregroundStyle(SuzzmeTheme.intelligencePrimary)
+                                .frame(width: SuzzmeTheme.Layout.symbolColumn)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Morning Digest")
+                                    .font(.subheadline.weight(.medium))
+                                Text(environment.voice.isSpeaking ? "Playing briefing…" : "~\(digestScript.estimatedDurationSeconds)s spoken recap")
+                                    .font(.caption)
+                                    .foregroundStyle(SuzzmeTheme.textSecondary)
+                            }
+                            Spacer()
+                            Button {
+                                Task { await environment.speakCurrentBriefing() }
+                            } label: {
+                                Label(environment.voice.isSpeaking ? "Stop" : "Listen",
+                                      systemImage: environment.voice.isSpeaking ? "stop.fill" : "play.fill")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(environment.voice.isSpeaking ? SuzzmeTheme.warning : SuzzmeTheme.intelligencePrimary)
+                            .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
+                            .accessibilityLabel(environment.voice.isSpeaking ? "Stop Morning Digest" : "Play Morning Digest")
+                        }
+                    }
+                }
+            }
           }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -296,78 +535,91 @@ struct HomeView: View {
 
     private func homeLink(_ title: String, symbol: String, message: String, destination: AppDestination, note: String? = nil) -> some View {
         Button { router.selection = destination } label: {
-            SuzzmeCard {
-                HStack(spacing: SuzzmeTheme.Spacing.xs) {
-                    Image(systemName: symbol).symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(SuzzmeTheme.textSecondary).accessibilityHidden(true)
+            HStack(alignment: .top, spacing: SuzzmeTheme.Spacing.small) {
+                Image(systemName: symbol)
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(SuzzmeTheme.textSecondary)
+                    .frame(width: SuzzmeTheme.Layout.symbolColumn)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.xxs) {
                     Text(title).font(.headline)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").font(.caption.weight(.medium))
-                        .foregroundStyle(SuzzmeTheme.textSecondary).accessibilityHidden(true)
-                }
-                Text(message).font(.subheadline).foregroundStyle(SuzzmeTheme.textSecondary)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 3)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let note {
-                    Label(note, systemImage: "exclamationmark.circle")
-                        .font(.caption).foregroundStyle(SuzzmeTheme.textSecondary)
+                    Text(message).font(.subheadline).foregroundStyle(SuzzmeTheme.textSecondary)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 3)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let note {
+                        Label(note, systemImage: "exclamationmark.circle")
+                            .font(.caption).foregroundStyle(SuzzmeTheme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(SuzzmeTheme.textSecondary)
+                    .accessibilityHidden(true)
             }
-            .contentShape(RoundedRectangle(cornerRadius: SuzzmeTheme.Radius.card))
+            .padding(.vertical, SuzzmeTheme.Spacing.xs)
+            .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SuzzmeWorkspaceButtonStyle())
         .accessibilityIdentifier("suzzme-home-\(destination.rawValue)")
     }
 
     private var composer: some View {
-        VStack(spacing: SuzzmeTheme.Spacing.xs) {
+        VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.xs) {
+            summarizeDayButton(title: "Summarize my day")
             VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.xs) {
                 questionField
                     .padding(.horizontal, SuzzmeTheme.Spacing.small)
                 ViewThatFits(in: .horizontal) {
-                    composerControls(sourceLabel: true, summaryLabel: "Summarize my day")
-                    composerControls(sourceLabel: false, summaryLabel: "Summarize day")
-                    composerControls(sourceLabel: false, summaryLabel: nil)
+                    composerControls(sourceLabel: true)
+                    composerControls(sourceLabel: false)
                 }
             }
-            .padding(SuzzmeTheme.Spacing.xs)
-            .suzzmeGlassControlSurface(cornerRadius: SuzzmeTheme.Radius.largeSurface,
-                                       tint: SuzzmeTheme.intelligencePrimary.opacity(0.12))
+            .padding(SuzzmeTheme.Spacing.small)
+            .background(SuzzmeTheme.backgroundPrimary,
+                        in: RoundedRectangle(cornerRadius: SuzzmeTheme.Radius.largeSurface, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: SuzzmeTheme.Radius.largeSurface)
                     .strokeBorder(contrast == .increased || composerFocused ? SuzzmeTheme.textSecondary : SuzzmeTheme.separator, lineWidth: composerFocused || contrast == .increased ? 2 : SuzzmeTheme.hairline)
             }
-            .dropDestination(for: String.self) { values, _ in
-                let incoming = values.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !incoming.isEmpty else { return false }
-                draft += (draft.isEmpty ? "" : "\n") + incoming
-                composerFocused = true
-                return true
-            }
-            Text("Uses only the context you choose.")
+            .animation(SuzzmeTheme.Motion.feedback(reduceMotion: reduceMotion), value: composerFocused)
+            .dropDestination(for: String.self) { values, _ in appendDrop(values) }
+            Label("Uses only the context you choose.", systemImage: "lock")
                 .font(.caption).foregroundStyle(SuzzmeTheme.textSecondary)
                 .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
         }
+        .frame(maxWidth: SuzzmeTheme.Layout.companionWidth)
+        .frame(maxWidth: .infinity)
+    }
+
+    private func appendDrop(_ values: [String]) -> Bool {
+        let incoming = values.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !incoming.isEmpty else { return false }
+        draft += (draft.isEmpty ? "" : "\n") + incoming
+        composerFocused = true
+        return true
     }
 
     private var questionField: some View {
         TextField("Ask Suzzme anything…", text: $draft, axis: .vertical)
             .textFieldStyle(.plain).lineLimit(1...4)
-            .padding(.vertical, SuzzmeTheme.Spacing.small)
+            .font(.body)
+            .padding(.vertical, SuzzmeTheme.Spacing.xxs)
             .focused($composerFocused)
             .onSubmit(send)
             .accessibilityLabel("Your question")
     }
 
     @ViewBuilder
-    private func composerControls(sourceLabel: Bool, summaryLabel: String?) -> some View {
+    private func composerControls(sourceLabel: Bool) -> some View {
         HStack(alignment: .center, spacing: SuzzmeTheme.Spacing.xs) {
             contextButton
             if !daySourceNames.isEmpty {
                 sourceContextButton(expanded: sourceLabel)
             }
-            summarizeDayButton(title: summaryLabel)
             Spacer(minLength: 0)
             voiceButton
             sendButton
@@ -387,8 +639,10 @@ struct HomeView: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, SuzzmeTheme.Spacing.small)
                 .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
-                .background(Capsule().fill(.ultraThinMaterial))
-                .overlay(Capsule().strokeBorder(SuzzmeTheme.separator, lineWidth: SuzzmeTheme.hairline))
+                .background {
+                    RoundedRectangle(cornerRadius: SuzzmeTheme.Radius.control, style: .continuous)
+                        .fill(SuzzmeTheme.backgroundSecondary)
+                }
         }
         .buttonStyle(.plain)
         .foregroundStyle(SuzzmeTheme.textSecondary)
@@ -428,7 +682,8 @@ struct HomeView: View {
             .background {
                 if !environment.isPreparingBriefing {
                     Capsule()
-                        .fill(SuzzmeTheme.intelligenceSurface.opacity(0.45))
+                        .fill(SuzzmeTheme.backgroundPrimary)
+                        .overlay { Capsule().strokeBorder(SuzzmeTheme.separator, lineWidth: 1) }
                 }
             }
             .contentShape(Capsule())
@@ -456,20 +711,22 @@ struct HomeView: View {
         Button { showsContext = true } label: {
             Image(systemName: "plus").frame(width: SuzzmeTheme.Layout.touchTarget, height: SuzzmeTheme.Layout.touchTarget)
         }
-        .buttonStyle(.plain).foregroundStyle(SuzzmeTheme.textSecondary)
+        .buttonStyle(.plain).foregroundStyle(SuzzmeTheme.textPrimary)
+        .background(SuzzmeTheme.backgroundSecondary,
+                    in: RoundedRectangle(cornerRadius: SuzzmeTheme.Radius.control, style: .continuous))
         .accessibilityLabel("Choose context")
         .help("Choose context")
     }
 
     private var voiceButton: some View {
         Button(action: talk) {
-            Image(systemName: "mic.fill")
+            Image(systemName: "mic")
                 .font(.body.weight(.medium))
                 .frame(width: SuzzmeTheme.Layout.touchTarget, height: SuzzmeTheme.Layout.touchTarget)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(SuzzmeTheme.intelligencePrimary)
+        .foregroundStyle(SuzzmeTheme.textPrimary)
         .accessibilityLabel("Ask by voice")
         .accessibilityHint("Opens voice capture. Tap Done to send your question.")
         .accessibilityIdentifier("suzzme-home-talk-inline")
@@ -479,10 +736,14 @@ struct HomeView: View {
     private var sendButton: some View {
         Button(action: send) {
             Image(systemName: "arrow.up").font(.body.weight(.semibold))
+                .foregroundStyle(SuzzmeTheme.backgroundPrimary)
                 .frame(width: SuzzmeTheme.Layout.touchTarget, height: SuzzmeTheme.Layout.touchTarget)
         }
-        .buttonStyle(.borderedProminent).buttonBorderShape(.circle)
-        .tint(SuzzmeTheme.intelligencePrimary).suzzmeProminentContrast()
+        .buttonStyle(.plain)
+        .background {
+            RoundedRectangle(cornerRadius: SuzzmeTheme.Radius.control, style: .continuous)
+                .fill(SuzzmeTheme.textPrimary.opacity(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.35 : 1))
+        }
         .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         .accessibilityLabel("Send question")
         .keyboardShortcut(.return, modifiers: .command)
@@ -538,7 +799,6 @@ struct ContextChooserView: View {
                 }
                 #endif
                 Section {
-                    NavigationLink { IntegrationsView() } label: { Label("Connect apps", systemImage: "puzzlepiece.extension") }
                     NavigationLink { SourcesView() } label: { Label("Manage information sources", systemImage: "tray.2") }
                 } footer: {
                     Text("Pasted Messages text is stored locally for up to 7 days. Files and continuous screen sharing are not available in this version.")

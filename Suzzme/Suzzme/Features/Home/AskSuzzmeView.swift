@@ -47,6 +47,8 @@ struct AskSuzzmeView: View {
     @State private var showsGitHubConnection = false
     @State private var presentationOwnership = AskSuzzmePresentationOwnership()
     @State private var requestTask: Task<Void, Never>?
+    @State private var selectedSourceFilter: DeepResearchSourceType? = nil
+    @State private var isDeepResearchActive: Bool = false
     @FocusState private var inputFocused: Bool
     private let focusInput: Bool
     private let submitOnAppear: Bool
@@ -187,14 +189,30 @@ struct AskSuzzmeView: View {
 
     private var conversationNavigationContent: some View {
             ScrollViewReader { proxy in
-                SuzzmeAssistantConversationScroll(followsConversation: $followsConversation) {
-                    conversationPresence
-                    availabilityNotice
+                SuzzmeAssistantConversationScroll(
+                    followsConversation: $followsConversation,
+                    presenceActive: focusedSession || inputFocused,
+                    presenceAnimation: environment.invocation.presenceAnimation
+                ) {
+                    VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.small) {
+                        conversationPresence
+                        if conversation.entries.isEmpty { availabilityNotice }
+                    }
                     if conversation.entries.isEmpty && !focusedSession {
+                        #if os(iOS)
+                        SuzzmeScreenIntroduction(title: "Ask about your day",
+                            message: "Review your saved summary, calendar, or reminders. You can also ask about yesterday.")
+                        #else
                         SuzzmeScreenIntroduction(title: "What’s on your mind?",
                             message: "Ask about your day, think something through, or share something you’d like Suzzme to remember.")
+                        #endif
                     }
-                    ForEach(conversation.entries) { entry in conversationEntry(entry) }
+                    ForEach(conversation.entries) { entry in
+                        conversationEntry(entry)
+                            .transition(SuzzmeTheme.Motion.reveal(reduceMotion: reduceMotion))
+                    }
+                    .animation(SuzzmeTheme.Motion.transition(reduceMotion: reduceMotion),
+                               value: conversation.entries.last?.id)
                     liveVoicePresentation
                     screenConsent
                     actionConfirmation
@@ -242,6 +260,9 @@ struct AskSuzzmeView: View {
                 }
             }
             .navigationTitle("Ask Suzzme")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
             .tint(SuzzmeTheme.accent)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -264,7 +285,11 @@ struct AskSuzzmeView: View {
                         }
                         #endif
                     }
+                    #if os(iOS)
+                    .labelStyle(.iconOnly)
+                    #else
                     .labelStyle(.titleAndIcon)
+                    #endif
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Review sources")
                     .help("Review sources")
@@ -288,17 +313,38 @@ struct AskSuzzmeView: View {
             }
             #endif
             if let capability {
-                if capability == .available {
+                #if os(iOS)
+                Text(deviceModeMessage(for: capability))
+                    .font(.footnote)
+                    .foregroundStyle(SuzzmeTheme.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("suzzme-device-mode-status")
+                #else
+                if capability.usesFoundationModels {
                     Label(capability.displayDescription, systemImage: "apple.intelligence")
                         .font(.caption).foregroundStyle(SuzzmeTheme.textSecondary)
                 } else {
                     SuzzmeAssistantNotice(symbol: "apple.intelligence", title: "On-device model unavailable",
                         message: capability.displayDescription + " You can still use supported local context and actions.")
                 }
+                #endif
             } else {
                 Label("Checking on-device intelligence…", systemImage: "apple.intelligence")
                     .font(.caption).foregroundStyle(SuzzmeTheme.textSecondary)
             }
+        }
+    }
+
+    private func deviceModeMessage(for capability: IntelligenceCapability) -> String {
+        switch capability {
+        case .available, .localSLMAvailable:
+            "Ready to help. Ask a question or follow up on an answer."
+        case .appleIntelligenceDisabled:
+            "Turn on Apple Intelligence in Settings to use device mode."
+        case .modelNotReady:
+            "Device mode is getting ready. Try again after the model finishes downloading."
+        case .unsupportedOS, .unsupportedDevice, .companionOnly:
+            "Device mode is not available on this device."
         }
     }
 
@@ -311,6 +357,48 @@ struct AskSuzzmeView: View {
             if let answer = entry.response {
                 SuzzmeConversationMessageRow(role: .assistant, text: answer.text).draggable(answer.text)
                     .accessibilityIdentifier("suzzme-turn-\(entry.id.uuidString)-assistant")
+                #if os(macOS)
+                if let taskID = answer.meetingTaskID {
+                    SuzzmeCard { MeetingPreparationTaskView(taskID: taskID) }
+                }
+                if let taskID = answer.followUpDraftTaskID {
+                    SuzzmeCard { FollowUpDraftTaskView(taskID: taskID) }
+                }
+                #endif
+                if let citations = answer.citations, !citations.isEmpty {
+                    SuzzmeCitationProvenanceView(citations: citations)
+                        .padding(.top, SuzzmeTheme.Spacing.xxs)
+                }
+                if let nextActions = answer.nextActions, !nextActions.isEmpty {
+                    VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.xxs) {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: SuzzmeTheme.Spacing.xs) {
+                                ForEach(nextActions, id: \.self) { action in
+                                    Button {
+                                        sendTypedRequest(question: action)
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "sparkles")
+                                                .font(.caption2)
+                                            Text(action)
+                                                .font(.caption.weight(.medium))
+                                        }
+                                        .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
+                                        .padding(.horizontal, SuzzmeTheme.Spacing.small)
+                                        .padding(.vertical, 6)
+                                        .background(SuzzmeTheme.surface)
+                                        .foregroundStyle(SuzzmeTheme.accent)
+                                        .clipShape(Capsule())
+                                        .overlay(Capsule().stroke(SuzzmeTheme.accent.opacity(0.35), lineWidth: 1))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(!canCompose)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                }
                 SuzzmeResponseAttribution(route: answer.route, contextCount: answer.contextCount)
                 SuzzmeActionControls {
                     ShareLink(item: answer.text) { Label("Share", systemImage: "square.and.arrow.up") }
@@ -357,7 +445,7 @@ struct AskSuzzmeView: View {
 
     private var conversationPresence: some View {
         SuzzmeAssistantStatusIndicator(state: environment.presenceState,
-            statusMessage: environment.voice.isPreparingSpeech ? "Preparing voice on this device…"
+            statusMessage: environment.voice.isPreparingSpeech ? "Preparing voice…"
                 : isStartingVoice && !environment.voice.isListening ? "Getting ready to listen…" : environment.assistant.message,
             colors: SuzzmePresenceColors.mascot(for: colorScheme),
             animation: environment.invocation.presenceAnimation,
@@ -367,28 +455,116 @@ struct AskSuzzmeView: View {
     }
 
     private var interactionControls: some View {
-        VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.small) {
+        VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.xs) {
+            #if os(iOS)
             preparedComposer
-            SuzzmeActionControls {
-                if !isProcessing { voiceButton }
+            HStack(spacing: SuzzmeTheme.Spacing.medium) {
+                if !isProcessing { voiceButton.controlSize(.small) }
                 if focusedSession && ownsCurrentInteraction { cancelSessionButton }
-                if !focusedSession { answerSpeechOptions }
+                Spacer()
+                answerSpeechMenu
             }
+            .font(.subheadline)
+            #else
+            preparedComposer
+            #endif
         }
         .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 0 : SuzzmeTheme.Layout.compactInset)
         .padding(.vertical, SuzzmeTheme.Spacing.small)
         .frame(maxWidth: SuzzmeTheme.Layout.readingWidth, alignment: .leading)
         .frame(maxWidth: .infinity)
         .background { composerBackground }
+        #if os(iOS)
         .overlay(alignment: .top) { Divider() }
+        #endif
+    }
+
+    #if os(macOS)
+    private var composerToolbar: some View {
+        ViewThatFits(in: .horizontal) {
+            composerToolbarRow(compact: false)
+            composerToolbarRow(compact: true)
+        }
+        .font(.subheadline)
+    }
+
+    private func composerToolbarRow(compact: Bool) -> some View {
+        HStack(spacing: SuzzmeTheme.Spacing.xxs) {
+            Menu {
+                Picker("Limit sources", selection: $selectedSourceFilter) {
+                    Text("All Sources").tag(DeepResearchSourceType?.none)
+                    ForEach([DeepResearchSourceType.note, .meeting, .communication, .mail, .calendar], id: \.self) { source in
+                        Label(sourceLabel(for: source), systemImage: source.symbol).tag(Optional(source))
+                    }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                Label(selectedSourceFilter.map { sourceLabel(for: $0) } ?? "All Sources",
+                      systemImage: selectedSourceFilter?.symbol ?? "slider.horizontal.3")
+                    .labelStyle(ComposerToolLabelStyle(compact: compact))
+                    .frame(minWidth: SuzzmeTheme.Layout.touchTarget, minHeight: SuzzmeTheme.Layout.touchTarget)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .accessibilityLabel("Limit sources")
+            .accessibilityValue(selectedSourceFilter.map { sourceLabel(for: $0) } ?? "All Sources")
+            .help(selectedSourceFilter.map { sourceLabel(for: $0) } ?? "All Sources")
+
+            Button {
+                isDeepResearchActive.toggle()
+            } label: {
+                Label("Deep Research", systemImage: isDeepResearchActive ? "sparkle.magnifyingglass" : "sparkles")
+                    .labelStyle(ComposerToolLabelStyle(compact: compact))
+                    .padding(.horizontal, SuzzmeTheme.Spacing.xs)
+                    .frame(minWidth: SuzzmeTheme.Layout.touchTarget, minHeight: SuzzmeTheme.Layout.touchTarget)
+                    .foregroundStyle(isDeepResearchActive ? SuzzmeTheme.intelligencePrimary : SuzzmeTheme.textSecondary)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Deep Research")
+            .accessibilityValue(isDeepResearchActive ? "On" : "Off")
+            .help(isDeepResearchActive ? "Turn off Deep Research" : "Turn on Deep Research")
+
+            Spacer(minLength: 0)
+            if !isProcessing { voiceButton }
+            if focusedSession && ownsCurrentInteraction { cancelSessionButton }
+            if !focusedSession { answerSpeechMenu }
+        }
+    }
+
+    private struct ComposerToolLabelStyle: LabelStyle {
+        let compact: Bool
+
+        func makeBody(configuration: Configuration) -> some View {
+            HStack(spacing: SuzzmeTheme.Spacing.xxs) {
+                configuration.icon
+                if !compact { configuration.title }
+            }
+        }
+    }
+    #endif
+
+    private func sourceLabel(for type: DeepResearchSourceType) -> String {
+        switch type {
+        case .note: "Notes & Vaults"
+        case .meeting: "Granola Meetings"
+        case .communication: "Messages"
+        case .mail: "Emails"
+        case .calendar: "Calendar"
+        case .reminder: "Reminders"
+        case .memory: "Memory"
+        case .other: "Sources"
+        }
     }
 
     private var preparedComposer: some View {
-        SuzzmeAssistantComposer(text: $text, isProcessing: isProcessing,
-            voiceTitle: voiceButtonTitle, voiceSymbol: environment.voice.isListening ? "checkmark" : "mic",
-            onVoice: { handleVoiceControl() }, onSend: { sendTypedRequest() },
-            onCancel: cancelRequestAction, isEnabled: canCompose, showsVoiceButton: false,
-            focusInput: focusInput && !submitOnAppear, focusRequest: focusRequest, externalFocus: $inputFocused)
+        SuzzmeAssistantComposer(text: $text, isProcessing: isProcessing, onSend: { sendTypedRequest() },
+            onCancel: cancelRequestAction, isEnabled: canCompose,
+            focusInput: focusInput && !submitOnAppear, focusRequest: focusRequest, externalFocus: $inputFocused) {
+            #if os(macOS)
+            composerToolbar
+            #endif
+        }
     }
 
     private var cancelRequestAction: (() -> Void)? {
@@ -397,24 +573,30 @@ struct AskSuzzmeView: View {
     }
 
     @ViewBuilder private var composerBackground: some View {
+        #if os(macOS)
+        SuzzmeTheme.backgroundPrimary
+        #else
         if reduceTransparency { SuzzmeTheme.backgroundPrimary }
         else { Rectangle().fill(.bar) }
+        #endif
     }
 
-    private var answerSpeechOptions: some View {
-        VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.xxs) {
+    private var answerSpeechMenu: some View {
+        Menu {
             Toggle("Read answers aloud", isOn: $readAnswerAloud)
-                .toggleStyle(.switch)
-                .font(.subheadline)
-                .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
                 .disabled(!environment.voice.speaksResponses)
-                .accessibilityHint(environment.voice.speaksResponses ? "Speak Suzzme’s answers to typed questions" : "Enable spoken answers in Voice settings")
-            if !environment.voice.speaksResponses {
-                NavigationLink("Voice settings") { VoiceSettingsView() }
-                    .font(.footnote)
-                    .frame(minHeight: SuzzmeTheme.Layout.touchTarget, alignment: .leading)
-            }
+            NavigationLink("Voice settings") { VoiceSettingsView() }
+        } label: {
+            Image(systemName: readAnswerAloud && environment.voice.speaksResponses ? "speaker.wave.2" : "speaker.slash")
+                .frame(minWidth: SuzzmeTheme.Layout.touchTarget, minHeight: SuzzmeTheme.Layout.touchTarget)
         }
+        #if os(macOS)
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        #endif
+        .accessibilityLabel("Answer voice options")
+        .help("Read answers aloud")
     }
 
     private var cancelSessionButton: some View {
@@ -426,10 +608,18 @@ struct AskSuzzmeView: View {
     private var voiceButton: some View {
         Button(action: handleVoiceControl) {
             Label(voiceButtonTitle, systemImage: environment.voice.isListening ? "checkmark" : "mic")
+                #if os(macOS)
+                .labelStyle(ComposerToolLabelStyle(compact: !environment.voice.isListening))
+                .frame(minWidth: SuzzmeTheme.Layout.touchTarget, minHeight: SuzzmeTheme.Layout.touchTarget)
+                .foregroundStyle(SuzzmeTheme.textSecondary)
+                .contentShape(Rectangle())
+                #else
                 .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
+                #endif
         }
         #if os(macOS)
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
+        .help(voiceButtonTitle)
         #else
         .buttonStyle(.bordered)
         #endif
@@ -465,9 +655,7 @@ struct AskSuzzmeView: View {
         message = nil
         requestTask = Task {
             defer { if presentationOwnership.requestID == owner { isStartingVoice = false } }
-            let started = await environment.invokeSuzzme(
-                requestID: owner, conversationID: conversationID, waitsForRelease: true
-            )
+            let started = await environment.invokeSuzzme(requestID: owner, conversationID: conversationID)
             guard !Task.isCancelled, presentationOwnership.requestID == owner else { return }
             if !started, let voiceMessage = environment.voice.message {
                 message = voiceMessage
@@ -588,7 +776,7 @@ struct AskSuzzmeView: View {
                         .buttonStyle(.bordered)
                     if suggestion.hasSavedAccount {
                         NavigationLink("Review connection") {
-                            IntegrationsView()
+                            SourcesView()
                         }.buttonStyle(.borderedProminent).suzzmeProminentContrast()
                     } else {
                         Button("Connect GitHub") {
@@ -640,7 +828,17 @@ struct AskSuzzmeView: View {
         connectionSuggestionOwner = nil
         ownedVoiceSessionID = nil
         isUnderstanding = true
-        requestTask = Task { await understand(request: request, owner: owner, entryID: entryID, revision: revision) }
+        var engineRequest = request
+        if isDeepResearchActive {
+            if let filter = selectedSourceFilter {
+                engineRequest = "Deep research in \(filter.rawValue.lowercased())s: \(request)"
+            } else if !DeepResearchEngine.isDeepResearchQuery(request) {
+                engineRequest = "Deep research: \(request)"
+            }
+        } else if let filter = selectedSourceFilter {
+            engineRequest = "Check \(filter.rawValue.lowercased())s: \(request)"
+        }
+        requestTask = Task { await understand(request: engineRequest, owner: owner, entryID: entryID, revision: revision) }
     }
 
     private func sendConfirmation(actionID: UUID, confirmed: Bool) {
@@ -677,10 +875,6 @@ struct AskSuzzmeView: View {
             response = answer
             result = environment.lastUnderstandingResult
             capability = result?.capability ?? capability
-            if confirmationActionID == nil, answer.contextCount == 0, answer.action == nil {
-                connectionSuggestionOwner = owner
-                connectionSuggestion = IntegrationConnectionSuggestion.make(question: request, accounts: environment.integrations.accounts)
-            }
         } catch is CancellationError {
             guard requestRevision == revision else { return }
             _ = conversation.fail("The request stopped before an answer was returned.", entryID: entryID,
@@ -760,5 +954,32 @@ extension SuzzmeActionType {
         case .sendMessage: "Send Message"
         case .runShortcut: "Run Shortcut"
         }
+    }
+}
+
+// Conversations use the whole iPhone screen, with native sheets on Mac.
+extension View {
+    @ViewBuilder
+    func suzzmeConversationPresentation<Conversation: View>(
+        isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil,
+        @ViewBuilder content: @escaping () -> Conversation
+    ) -> some View {
+        #if os(iOS)
+        fullScreenCover(isPresented: isPresented, onDismiss: onDismiss, content: content)
+        #else
+        sheet(isPresented: isPresented, onDismiss: onDismiss, content: content)
+        #endif
+    }
+
+    @ViewBuilder
+    func suzzmeConversationPresentation<Item: Identifiable, Conversation: View>(
+        item: Binding<Item?>, onDismiss: (() -> Void)? = nil,
+        @ViewBuilder content: @escaping (Item) -> Conversation
+    ) -> some View {
+        #if os(iOS)
+        fullScreenCover(item: item, onDismiss: onDismiss, content: content)
+        #else
+        sheet(item: item, onDismiss: onDismiss, content: content)
+        #endif
     }
 }

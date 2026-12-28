@@ -117,6 +117,8 @@ actor LongTermMemoryStore {
         detail: String,
         semanticSlot: SuzzmeMemorySemanticSlot? = nil,
         retention: SuzzmeMemoryRetention = .userPinned,
+        provenance: SuzzmeMemoryProvenance = .userExplicit,
+        confidence: Double = 0.95,
         expiresAt: Date? = nil,
         now: Date = .now
     ) throws -> StoredSuzzmeMemory {
@@ -124,6 +126,11 @@ actor LongTermMemoryStore {
               name.count <= 512, detail.count <= 4096,
               PrivacyEngine().classify(name + " " + detail).policy != .neverProcess else { throw LongTermMemoryError.invalidContent }
         if let existing = try model(type: type, name: name, now: now) {
+            // Protect explicit user instructions: do not let conversation facts overwrite userExplicit details
+            if existing.provenance == .userExplicit && provenance == .conversation {
+                existing.lastUsedAt = now
+                return existing
+            }
             existing.detail = detail
             existing.updatedAt = now
             existing.lastUsedAt = now
@@ -139,15 +146,47 @@ actor LongTermMemoryStore {
             type: type,
             name: name,
             detail: detail,
-            confidence: 0.95,
+            confidence: confidence,
             importance: retention == .userPinned ? .pinned : .normal,
-            provenance: .userExplicit,
+            provenance: provenance,
             retention: retention,
             expiresAt: expiresAt,
             semanticSlot: semanticSlot
         )
         modelContext.insert(memory)
         return memory
+    }
+
+    /// Records a passively distilled personal fact from conversation exchanges.
+    /// Deduplicates with existing records, supersedes conflicting semantic slot facts,
+    /// and marks the fact with `.conversation` provenance.
+    func recordLearnedFact(_ fact: SuzzmeDistilledFact, now: Date = .now) throws -> SuzzmeMemoryRecord? {
+        guard isEnabled() else { return nil }
+        guard !fact.name.isEmpty, !fact.detail.isEmpty else { return nil }
+        guard PrivacyEngine().classify("\(fact.name) \(fact.detail)").policy != .neverProcess else { return nil }
+
+        // If a semantic slot is specified (e.g. meetingTimePreference or mainProject),
+        // supersede older conflicting active memories in that slot.
+        if let slot = fact.semanticSlot {
+            let normalized = StoredSuzzmeMemory.normalize(fact.name)
+            let conflicts = try modelContext.fetch(FetchDescriptor<StoredSuzzmeMemory>()).filter {
+                $0.type == fact.type && $0.semanticSlotRaw == slot.rawValue && $0.normalizedName != normalized && $0.isActive(at: now)
+            }
+            conflicts.forEach { $0.isSuperseded = true; $0.updatedAt = now }
+        }
+
+        let memory = try upsertUnsaved(
+            type: fact.type,
+            name: fact.name,
+            detail: fact.detail,
+            semanticSlot: fact.semanticSlot,
+            retention: .durable,
+            provenance: .conversation,
+            confidence: fact.confidence,
+            now: now
+        )
+        try saveOrRollback()
+        return Self.record(memory)
     }
 
     func remember(type: SuzzmeMemoryType, name: String, detail: String) throws -> SuzzmeMemoryRecord {
@@ -272,6 +311,36 @@ actor LongTermMemoryStore {
         return 1
     }
 
+    /// A reviewed correction from the memory inspector. Unlike an assistant
+    /// mutation, this edits the exact record the person opened. Keep the ID,
+    /// relationships, semantic slot, retention and original expiration intact.
+    func correct(_ original: SuzzmeMemoryRecord, name: String, detail: String) throws -> SuzzmeMemoryRecord {
+        try Task.checkCancellation()
+        guard isEnabled() else { throw LongTermMemoryError.disabled }
+        guard let memory = try model(id: original.id), memory.isActive(),
+              Self.validRecord(memory), Self.record(memory) == original else { throw MemoryCorrectionError.changed }
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let value = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, !value.isEmpty, title.count <= 512, value.count <= 4096,
+              PrivacyEngine().classify(title + " " + value).policy != .neverProcess else {
+            throw LongTermMemoryError.invalidContent
+        }
+        let key = StoredSuzzmeMemory.normalize(title)
+        // The unique index spans every category and includes superseded rows.
+        // A SwiftData upsert here could otherwise replace an unrelated record.
+        let others = try modelContext.fetch(FetchDescriptor<StoredSuzzmeMemory>())
+        guard !others.contains(where: { $0.id != original.id && $0.normalizedName == key }) else {
+            throw MemoryCorrectionError.duplicate
+        }
+        memory.name = title
+        memory.normalizedName = key
+        memory.detail = value
+        memory.provenanceRaw = SuzzmeMemoryProvenance.userExplicit.rawValue
+        memory.updatedAt = .now
+        try saveOrRollback()
+        return Self.record(memory)
+    }
+
     func delete(id: UUID) throws {
         guard let memory = try model(id: id) else { return }
         let edges = try modelContext.fetch(FetchDescriptor<StoredSuzzmeMemoryRelationship>())
@@ -311,6 +380,17 @@ actor LongTermMemoryStore {
             semanticSlot: memory.semanticSlot,
             isSuperseded: memory.isSuperseded
         )
+    }
+}
+
+enum MemoryCorrectionError: LocalizedError, Sendable {
+    case changed, duplicate
+
+    var errorDescription: String? {
+        switch self {
+        case .changed: "This memory changed or expired. Reopen it to review the current version."
+        case .duplicate: "Another memory uses that name. Choose a different name."
+        }
     }
 }
 

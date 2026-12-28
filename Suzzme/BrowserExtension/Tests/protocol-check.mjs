@@ -43,7 +43,7 @@ const signature = await hmac(key, "fixture request");
 check(await verifyHmac(key, signature, "fixture request"), "authenticated request");
 check(!(await verifyHmac(key, signature, "changed request")), "changed request rejected");
 const manifest = JSON.parse(await readFile(new URL("../manifest.json", import.meta.url)));
-assert.deepEqual([...manifest.permissions].sort(), ["activeTab", "nativeMessaging", "storage"].sort()); checks += 1;
+assert.deepEqual([...manifest.permissions].sort(), ["activeTab", "alarms", "nativeMessaging", "scripting", "storage"].sort()); checks += 1;
 check(!manifest.host_permissions && !manifest.content_scripts && !manifest.externally_connectable, "no broad content access");
 check(manifest.incognito === "not_allowed", "private browsing disabled");
 
@@ -73,6 +73,7 @@ globalThis.chrome = {
     url: "https://github.com/owner/repo/issues/1?token=fixture#fixture", incognito: false}]; },
     onActivated: events("activated"), onUpdated: events("updated"), onRemoved: events("removed"), onReplaced: events("replaced")},
   windows: {onFocusChanged: events("focus")},
+  alarms: {onAlarm: events("alarm"), async create() {}},
   scripting: {async executeScript(options) {
     requestedMode = options.args[0];
     assert.deepEqual(options.target, {tabId: 1, frameIds: [0]}); checks += 1;
@@ -125,7 +126,12 @@ response = await message({method: "capture", mode: "selection"});
 check(!response.ok && requestedMode === undefined && response.message.includes("unavailable"), "page capture cannot read editable or ordinary content");
 check(!nativeCalls.some(call => call.method === "context.submit"), "generic context sharing cannot reach native transport");
 await listeners.removed(1);
-await new Promise(resolve => setTimeout(resolve, 0));
+// Tab removal tells the app to forget the context. Let that finish before
+// counting requests, or it is mistaken for automatic discovery.
+for (let i = 0; i < 200 && !nativeCalls.some(call => call.method === "context.invalidate"); i += 1) {
+  await new Promise(resolve => setTimeout(resolve, 5));
+}
+check(nativeCalls.some(call => call.method === "context.invalidate"), "tab removal invalidates the shared context");
 check(!session.lease, "tab removal clears ephemeral identity");
 const queriesBeforeDisabledDiscovery = tabQueries;
 const requestsBeforeDisabledDiscovery = nativeCalls.length;

@@ -2,16 +2,19 @@ import Foundation
 
 struct GmailMessageListResponse: Decodable, Sendable {
     let messages: [GmailMessageReference]?
+    let nextPageToken: String?
 }
 
 struct GmailMessageReference: Decodable, Sendable {
     let id: String
+    let threadId: String?
 }
 
 struct GmailMessageMetadataResponse: Decodable, Sendable {
     let id: String
     let internalDate: String?
     let payload: GmailMessagePayload?
+    var threadId: String? = nil
     var labelIds: [String]? = nil
 }
 
@@ -42,9 +45,12 @@ extension GmailMessageMetadataResponse {
     func observation() -> InformationObservation? {
         guard let milliseconds = internalDate.flatMap(Double.init), milliseconds.isFinite else { return nil }
         let headers = payload?.headers ?? []
+        let bulkLabels: Set<String> = ["CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS", "SPAM"]
+        guard bulkLabels.isDisjoint(with: labelIds ?? []),
+              !headers.contains(where: { ["list-id", "list-unsubscribe"].contains($0.name.lowercased()) }) else { return nil }
         let subject = headers.first { $0.name.caseInsensitiveCompare("subject") == .orderedSame }?.value
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let subject, !subject.isEmpty else { return nil }
+        guard let subject, !subject.isEmpty, !InformationSummaryPresentation.isLowPriorityMail(subject) else { return nil }
         let from = headers.first { $0.name.caseInsensitiveCompare("from") == .orderedSame }?.value
         let sender = from.flatMap(Self.senderDisplayName(from:))
         let cleanSubject = String(subject.filter { !$0.isNewline && !$0.isControlCharacter }.prefix(180))
@@ -52,11 +58,14 @@ extension GmailMessageMetadataResponse {
         let rawTitle = (labelIds?.contains("UNREAD") == true ? "Unread · " : "") + base
         // Only the local model adapter may use the reserved summary marker.
         // A sender-controlled subject must not impersonate that classification.
-        let title = rawTitle.hasPrefix("Important email · ") ? "Subject · " + rawTitle : rawTitle
+        let title: String
+        if labelIds?.contains("IMPORTANT") == true { title = "Important email · " + base }
+        else if rawTitle.hasPrefix("Important email · ") { title = "Subject · " + rawTitle }
+        else { title = rawTitle }
         return InformationObservation(
             externalID: id,
             title: title,
-            entities: sender.map { [$0] } ?? [],
+            entities: (sender.map { [$0] } ?? []) + ["email-subject-only"],
             modifiedAt: Date(timeIntervalSince1970: milliseconds / 1_000),
             kindHint: .emailUpdate
         )

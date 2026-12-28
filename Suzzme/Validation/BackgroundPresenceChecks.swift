@@ -53,7 +53,7 @@ private struct BackgroundPresenceSnapshot { var briefing: BackgroundPresenceSumm
     let environment: BackgroundPresenceEnvironment
     var running = true
     var openBackgroundDestination: (() -> Void)? = {}
-    var heldToken: UUID?
+    var heldVoice: UUID?
     var startTask: Task<Void, Never>?
     init(_ environment: BackgroundPresenceEnvironment) { self.environment = environment }
     func activity() -> ScheduledBriefingActivity? { backgroundActivityForPresentation() }
@@ -299,10 +299,21 @@ extension MacAssistantPanelController {
             review: nil, response: nil, notchHeight: 32, backgroundActivity: value)
         let wide = MacAssistantSurfaceMetrics.size(state: .idle, signal: .none, notchWidth: 480,
             review: nil, response: nil, notchHeight: 48, backgroundActivity: value)
-        expect(normal.width >= 328 && normal.height >= 296 + 32,
-            "background detail reserves room for native controls below the cutout")
-        expect(wide.width >= 480 && wide.height == normal.height + 16,
+        expect(normal.width >= 328 && normal.height >= 140 + 32 && normal.height < 296 + 32,
+            "short background receipts fit their controls without the old empty area")
+        expect(wide.width >= 480 && wide.height <= normal.height + 16,
             "wide cutouts preserve measured width and physical safe-area inset")
+        let completed = ScheduledBriefingActivity(id: UUID(), state: .completed, isRunning: false,
+            isStopping: false, retryAt: nil, summaryID: UUID(), finishedAt: .now)
+        let ready = MacAssistantSurfaceMetrics.size(state: .idle, signal: .none, notchWidth: 180,
+            notchHeight: 32, backgroundActivity: completed)
+        let retry = ScheduledBriefingActivity(id: UUID(), state: .deferred, isRunning: false,
+            isStopping: false, retryAt: .now, summaryID: nil, finishedAt: nil)
+        let waiting = MacAssistantSurfaceMetrics.size(state: .idle, signal: .none, notchWidth: 180,
+            notchHeight: 32, backgroundActivity: retry)
+        expect(ready.height < 260, "ready receipts do not reserve the old tall reading surface")
+        expect(waiting.height > ready.height && waiting.height <= 328,
+            "longer retry explanations receive room without an unbounded panel")
         let review = SuzzmePresenceReview(id: UUID(), title: "Create?", confirmationLabel: "Create", isDestructive: false)
         let preferred = MacAssistantSurfaceMetrics.size(state: .awaitingConfirmation, signal: .none, notchWidth: 180,
             review: review, response: nil, notchHeight: 32, backgroundActivity: value)
@@ -345,7 +356,7 @@ extension MacAssistantPanelController {
         environment.screenConsentRequestID = UUID(); expect(tested.activity() == nil, "screen consent takes precedence"); environment.screenConsentRequestID = nil
         environment.invocation.isActive = true; expect(tested.activity() == nil, "active invocation transitions take precedence"); environment.invocation.isActive = false
         environment.proactivePresenceSignal = .timeCritical; expect(tested.activity() == nil, "time-critical proactive information keeps the surface"); environment.proactivePresenceSignal = .none
-        tested.heldToken = UUID(); expect(tested.activity() == nil, "a held push-to-talk token prevents an idle background reveal"); tested.heldToken = nil
+        tested.heldVoice = UUID(); expect(tested.activity() == nil, "a held push-to-talk token prevents an idle background reveal"); tested.heldVoice = nil
         tested.startTask = Task {}; expect(tested.activity() == nil, "a pending voice start prevents an idle background reveal"); tested.startTask = nil
         environment.voice.isListening = true; expect(tested.activity() == nil, "voice listening gates background metadata"); environment.voice.isListening = false
         environment.voice.isFinalizing = true; expect(tested.activity() == nil, "voice finalization gates background metadata"); environment.voice.isFinalizing = false

@@ -2,8 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>UIBackgroundModes</key>
-    <array><string>remote-notification</string></array>
+	<key>SuzzmeAppleSignInEnabled</key>
+	<string>$(SUZZME_APPLE_SIGNIN_ENABLED)</string>
+	<key>UIBackgroundModes</key>
+	<array><string>remote-notification</string></array>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -29,9 +31,9 @@
 	<string>$(GOOGLE_OAUTH_REVERSED_CLIENT_ID)</string>
 	<key>SupabaseURL</key>
 	<string>$(SUPABASE_URL)</string>
-	<key>SuzzmeVoiceGatewayURL</key>
-	<string>$(SUZZME_VOICE_GATEWAY_URL)</string>
 	<key>SupabasePublishableKey</key>
 	<string>$(SUPABASE_PUBLISHABLE_KEY)</string>
+	<key>SuzzmeShareAppGroup</key>
+	<string>$(SUZZME_SHARE_APP_GROUP)</string>
 </dict>
 </plist>

@@ -21,9 +21,12 @@ struct PresenceSettingsView: View {
                         .accessibilityAddTraits(.isHeader)
                     SuzzmeMascotColorOrbit(selection: Binding(
                         get: { SuzzmeMascotColor(rawValue: characterColor) ?? .blue },
-                        set: { characterColor = $0.rawValue }
+                        set: { color in
+                            characterColor = color.rawValue
+                            Task { await environment.companionAppearance.colorChanged(color.rawValue) }
+                        }
                     ))
-                    Text("Your companion’s color also colors Suzzme’s presence, controls, and app.")
+                    Text("Your companion’s color also colors Suzzme’s presence, controls, and app. It syncs across devices signed into your Suzzme account.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -55,22 +58,11 @@ struct PresenceSettingsView: View {
 
                 #if os(iOS)
                 liveActivitySettings
-                #endif
 
                 VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.medium) {
                     Text("Appearance")
                         .font(.headline)
                         .accessibilityAddTraits(.isHeader)
-                #if os(macOS)
-                    Toggle("Show companion near cursor", isOn: Binding(
-                        get: { environment.invocation.cursorCompanionEnabled },
-                        set: { environment.invocation.cursorCompanionEnabled = $0 }
-                    ))
-                    Text("Shows responses near your pointer. With approved screen guidance, it briefly moves beside the verified target, then returns. Reduce Motion and Minimal keep it still. It never clicks.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Divider()
-                #endif
                     Picker("Presence animation", selection: Binding(
                         get: { environment.invocation.presenceAnimation },
                         set: { environment.invocation.presenceAnimation = $0 }
@@ -84,6 +76,7 @@ struct PresenceSettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                #endif
             }
             .frame(maxWidth: 600)
             .frame(maxWidth: .infinity)

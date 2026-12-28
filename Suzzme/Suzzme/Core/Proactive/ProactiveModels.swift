@@ -7,10 +7,11 @@ enum ProactiveLimits {
     static let evidencePerItem = 4
     static let briefingItems = 8
     static let opportunities = 5
-    static let storedBriefings = 3
+    static let storedBriefings = 30
+    static let briefingRetention: TimeInterval = 30 * 86_400
     static let storedOpportunities = 12
     static let deliveryRecords = 64
-    static let narrationCharacters = 900
+    static let narrationCharacters = 6_000
     static let opportunityRetention: TimeInterval = 7 * 86_400
     static let deliveryCooldown: TimeInterval = 6 * 3_600
     static let briefingFreshness: TimeInterval = 2 * 3_600
@@ -183,13 +184,26 @@ enum ProactiveBriefingState: String, Codable, Sendable {
 enum ProactiveBriefingSectionKind: String, Codable, Sendable, CaseIterable {
     case opening, today, changes, needsAttention, later
 
+    static let summaryOrder: [Self] = [.needsAttention, .today, .later]
+
+    static func section(kind: ProactiveCandidateKind, summary: String, effectiveAt: Date?, now: Date) -> Self {
+        if [.deadline, .reminder, .commitment, .scheduleChange, .cancellation].contains(kind) {
+            return .needsAttention
+        }
+        // These labels are produced by the WhatsApp announcement classifier.
+        if [": Request · ", ": Deadline · ", ": Cancellation · ", ": Schedule change · "]
+            .contains(where: { summary.contains($0) }) { return .needsAttention }
+        if kind == .schedule, let effectiveAt, effectiveAt >= now { return .today }
+        return .later
+    }
+
     var title: String {
         switch self {
         case .opening: "Overview"
-        case .today: "Today"
+        case .today: "Upcoming"
         case .changes: "Changes"
-        case .needsAttention: "Needs Attention"
-        case .later: "Later"
+        case .needsAttention: "Needs action"
+        case .later: "Other updates"
         }
     }
 }
@@ -208,6 +222,8 @@ struct ProactiveBriefingItem: Identifiable, Codable, Sendable, Equatable {
     let sensitivity: SuzzmeContextSensitivity
     let delivery: ProactiveDeliveryClassification
     var isAllDay: Bool? = nil
+    /// Local source identity only; never a file path or a transferable capability.
+    var sourceReference: String? = nil
 }
 
 enum ProactiveDatePresentation {
@@ -242,6 +258,24 @@ struct ProactiveWatchedReference: Codable, Sendable, Hashable {
     }
 }
 
+/// Stored only for a scheduled delivery. Legacy and on-demand briefings have no edition.
+struct ScheduledSummaryEdition: Codable, Sendable, Equatable {
+    let key: String
+    let timeZoneIdentifier: String
+    let nextDelivery: Date
+    var checks: [String: String]
+    var updates: [ProactiveBriefingItem] = []
+
+    var retrySources: Set<InformationSourceID> {
+        var result = Set<InformationSourceID>()
+        for (key, status) in checks where status != "healthy" && status != "disabled" {
+            if key == "googleCalendar" { result.insert(.connectedApps) }
+            else if let source = InformationSourceID(rawValue: key) { result.insert(source) }
+        }
+        return result
+    }
+}
+
 struct ProactiveBriefing: Identifiable, Codable, Sendable, Equatable {
     let id: UUID
     let createdAt: Date
@@ -257,6 +291,8 @@ struct ProactiveBriefing: Identifiable, Codable, Sendable, Equatable {
     /// nil identifies a legacy cache with incomplete watched-source provenance.
     /// [] records that this newly generated artifact used no watched facts.
     var watchedSourceReferences: [ProactiveWatchedReference]? = nil
+    var lookbackStart: Date? = nil
+    var edition: ScheduledSummaryEdition? = nil
 
     var items: [ProactiveBriefingItem] { sections.flatMap(\.items) }
     var isPartial: Bool { !healthLimitations.isEmpty }
@@ -315,25 +351,220 @@ struct ProactiveInput: Sendable {
     }
 }
 
+struct CalendarPreparation: Codable, Sendable, Equatable {
+    struct Event: Identifiable, Codable, Sendable, Equatable {
+        let id: String
+        let title: String
+        let calendarName: String
+        let interval: DateInterval
+        let location: String?
+        let attendees: [String]
+        var agenda: [String]? = nil
+    }
+
+    struct Conflict: Identifiable, Codable, Sendable, Equatable {
+        var id: String { events.map(\.id).joined(separator: "|") }
+        let events: [Event]
+        let move: Move?
+    }
+
+    struct Move: Codable, Sendable, Equatable {
+        let event: Event
+        let eventIdentifier: String
+        let fingerprint: String
+        let options: [DateInterval]
+    }
+
+    let checkedAt: Date
+    let timeZoneIdentifier: String
+    let briefs: [Event]
+    let conflict: Conflict?
+    let complete: Bool
+
+    func current(at now: Date) -> Self? {
+        var calendar = Calendar.current
+        guard let zone = TimeZone(identifier: timeZoneIdentifier),
+              now.timeIntervalSince(checkedAt) >= 0,
+              now.timeIntervalSince(checkedAt) < ProactiveLimits.briefingFreshness else { return nil }
+        calendar.timeZone = zone
+        guard calendar.isDate(now, inSameDayAs: checkedAt) else { return nil }
+        let upcoming = briefs.filter { $0.interval.start > now }
+        let activeConflict = conflict.flatMap { value in
+            value.events.allSatisfy { $0.interval.end > now } ? value : nil
+        }
+        guard !upcoming.isEmpty || activeConflict != nil else { return nil }
+        return .init(checkedAt: checkedAt, timeZoneIdentifier: timeZoneIdentifier, briefs: upcoming,
+                     conflict: activeConflict, complete: complete)
+    }
+}
+
+struct MeetingPreparationTask: Identifiable, Codable, Sendable, Equatable {
+    enum Target: Codable, Sendable, Equatable {
+        case nextMeeting
+        case time(hour: Int, minute: Int)
+        case title(String)
+    }
+
+    enum Result: Codable, Sendable, Equatable {
+        case ready(CalendarPreparation.Event)
+        case noMatch
+        case ambiguous
+        case incompleteCalendar
+    }
+
+    let id: UUID
+    let target: Target
+    let createdAt: Date
+    let expiresAt: Date
+    var checkedAt: Date?
+    var result: Result?
+    var routineDay: String? = nil
+
+    var label: String {
+        switch target {
+        case .nextMeeting: "Next meeting"
+        case let .time(hour, minute):
+            "\(hour % 12 == 0 ? 12 : hour % 12):\(String(format: "%02d", minute)) \(hour < 12 ? "AM" : "PM") meeting"
+        case let .title(title): title
+        }
+    }
+
+    static func target(from request: String) -> Target? {
+        let text = request.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+        let prefixes = ["prepare me for ", "prepare a brief for ", "prepare a meeting brief for "]
+        guard let prefix = prefixes.first(where: { text.lowercased().hasPrefix($0) }) else { return nil }
+        var title = String(text.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+        if title.lowercased().hasPrefix("my ") { title = String(title.dropFirst(3)) }
+        if title.lowercased().hasSuffix(" today") { title = String(title.dropLast(6)) }
+        if ["next meeting", "next call", "next appointment"].contains(title.lowercased()) { return .nextMeeting }
+        guard !title.isEmpty, title.count <= 160, PrivacyEngine().classify(title).policy != .neverProcess else { return nil }
+        let pattern = /(?i)^([1-9]|1[0-2])(?::([0-5][0-9]))?\s*(am|pm)(?:\s+(?:meeting|call|appointment))?$/
+        if let match = title.wholeMatch(of: pattern), let hour = Int(match.1) {
+            return .time(hour: hour % 12 + (match.3.lowercased() == "pm" ? 12 : 0),
+                         minute: match.2.flatMap { Int($0) } ?? 0)
+        }
+        return .title(title)
+    }
+
+    func match(in events: [CalendarPreparation.Event], complete: Bool, calendar: Calendar) -> Result {
+        guard complete else { return .incompleteCalendar }
+        let matches: [CalendarPreparation.Event] = switch target {
+        case .nextMeeting: Array(events.prefix(1))
+        case let .time(hour, minute):
+            events.filter {
+                let time = calendar.dateComponents([.hour, .minute], from: $0.interval.start)
+                return time.hour == hour && time.minute == minute
+            }
+        case let .title(title): events.filter { $0.title.localizedCaseInsensitiveContains(title) }
+        }
+        if matches.count > 1 { return .ambiguous }
+        return matches.first.map(Result.ready) ?? .noMatch
+    }
+}
+
+struct MeetingPreparationRoutine: Codable, Sendable, Equatable {
+    enum Frequency: String, Codable, Sendable, CaseIterable, Identifiable {
+        case weekdays, daily
+        var id: Self { self }
+        var title: String { self == .weekdays ? "Weekdays" : "Every day" }
+    }
+
+    var enabled = false
+    var hour = 8
+    var minute = 0
+    var frequency: Frequency = .weekdays
+    var meetingTitle = ""
+
+    var target: MeetingPreparationTask.Target { meetingTitle.isEmpty ? .nextMeeting : .title(meetingTitle) }
+    var isValid: Bool {
+        (0...23).contains(hour) && (0...59).contains(minute)
+            && meetingTitle.count <= 160 && !meetingTitle.contains(where: \.isNewline)
+            && PrivacyEngine().classify(meetingTitle).policy != .neverProcess
+    }
+}
+
+struct FollowUpDraftTask: Identifiable, Codable, Sendable, Equatable {
+    struct Draft: Codable, Sendable, Equatable {
+        let threadID: String
+        let messageID: String
+        let revision: String
+        let subject: String
+        let receivedAt: Date
+        var text: String
+    }
+
+    enum Result: Codable, Sendable, Equatable {
+        case ready(Draft)
+        case noMatch, ambiguous, changed, noReadableContent, unavailable
+    }
+
+    static let limit = 8
+    static let lifetime: TimeInterval = 2 * 86_400
+    let id: UUID
+    let subject: String
+    let scope: String
+    let createdAt: Date
+    var checkedAt: Date?
+    var result: Result?
+
+    var expiresAt: Date { createdAt.addingTimeInterval(Self.lifetime) }
+
+    var isValidForStorage: Bool {
+        let privacy = PrivacyEngine()
+        guard !subject.isEmpty, subject.count <= 160, privacy.classify(subject).policy != .neverProcess,
+              createdAt.timeIntervalSince1970.isFinite, checkedAt?.timeIntervalSince1970.isFinite != false,
+              scope.range(of: #"^gmail:[a-f0-9]{64}:selection:[a-fA-F0-9-]{36}:triaged:$"#, options: .regularExpression) != nil
+        else { return false }
+        guard case let .ready(draft) = result else { return true }
+        let identifiers = [draft.threadID, draft.messageID]
+        return identifiers.allSatisfy { $0.range(of: #"^[A-Za-z0-9_-]{1,128}$"#, options: .regularExpression) != nil }
+            && draft.revision.range(of: #"^[a-f0-9]{64}$"#, options: .regularExpression) != nil
+            && draft.receivedAt.timeIntervalSince1970.isFinite
+            && !draft.subject.isEmpty && draft.subject.count <= 180 && privacy.classify(draft.subject).policy != .neverProcess
+            && Self.checkedText(draft.text) == draft.text
+    }
+
+    static func subject(from request: String) -> String? {
+        let text = request.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefixes = ["draft a follow-up to ", "draft a follow-up about ", "draft a follow up to ", "draft a follow up about ",
+                        "draft a reply to ", "draft a reply about "]
+        guard let prefix = prefixes.first(where: { text.lowercased().hasPrefix($0) }) else { return nil }
+        let subject = text.dropFirst(prefix.count).trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"“”")))
+        guard !subject.isEmpty, subject.count <= 160, subject.allSatisfy({ !$0.isNewline }),
+              PrivacyEngine().classify(subject).policy != .neverProcess else { return nil }
+        return subject
+    }
+
+    static func checkedText(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 2_000,
+              PrivacyEngine().classify(trimmed).policy != .neverProcess else { return nil }
+        return trimmed
+    }
+}
+
 struct ProactiveSnapshot: Codable, Sendable, Equatable {
     let generatedAt: Date
     let briefing: ProactiveBriefing?
     let opportunities: [SuzzmeOpportunity]
     let timeCriticalItems: [ProactiveBriefingItem]
     let dailyContext: DailyContextSnapshot?
+    let calendarPreparation: CalendarPreparation?
 
     init(
         generatedAt: Date,
         briefing: ProactiveBriefing?,
         opportunities: [SuzzmeOpportunity],
         timeCriticalItems: [ProactiveBriefingItem],
-        dailyContext: DailyContextSnapshot? = nil
+        dailyContext: DailyContextSnapshot? = nil,
+        calendarPreparation: CalendarPreparation? = nil
     ) {
         self.generatedAt = generatedAt
         self.briefing = briefing
         self.opportunities = opportunities
         self.timeCriticalItems = timeCriticalItems
         self.dailyContext = dailyContext
+        self.calendarPreparation = calendarPreparation
     }
 }
 

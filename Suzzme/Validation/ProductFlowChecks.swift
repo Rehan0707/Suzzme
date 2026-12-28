@@ -72,6 +72,8 @@ struct ProductFlowChecks {
         expect(daily.text.contains("Operating Systems"), "daily answer includes calendar")
         expect(daily.text.contains("project report"), "daily answer includes reminders")
         expect(daily.contextCount == 2, "daily answer reports grounded context")
+        let storedAgenda = try await store.current(now: now)
+        expect(storedAgenda.briefing == nil, "asking about today does not replace the stored summary")
         let ambiguous = try await core.respond(
             to: "What time is it?", sources: [calendar, reminders],
             query: SuzzmeContextQuery.infer(from: "What time is it?", now: now),
@@ -215,7 +217,10 @@ struct ProductFlowChecks {
                        "end": ISO8601DateFormatter().string(from: futureDay.addingTimeInterval(86_400))],
             expiration: futureDay.addingTimeInterval(86_400)
         )
-        let allDaySnapshot = try await core.prepareProactiveBriefing(from: [ProductContextSource(identifier: "calendar", items: [allDay])])
+        let futureSources = [ProductContextSource(identifier: "calendar", items: [allDay])]
+        let rolling = try await core.prepareProactiveBriefing(from: futureSources)
+        expect(rolling.briefing?.items.isEmpty == true, "rolling summary excludes calendar events outside the last twelve hours")
+        let allDaySnapshot = try await proactive.prepare(from: futureSources)
         expect(allDaySnapshot.briefing?.items.first?.isAllDay == true, "live Calendar all-day flag survives summary conversion")
         expect(allDaySnapshot.dailyContext?.activeEntries.first?.isAllDay == true, "Today context preserves all-day semantics")
         let dateFormatter = DateFormatter(); dateFormatter.dateStyle = .medium; dateFormatter.timeStyle = .none
@@ -223,8 +228,8 @@ struct ProductFlowChecks {
                "future summary narration includes the actual date")
         expect(allDaySnapshot.briefing?.narration.contains("all-day event") == true,
                "all-day narration does not claim a midnight appointment")
-        expect(allDaySnapshot.briefing?.sections.contains(where: { $0.kind == .today }) == false,
-               "future Calendar event is not placed in Today section")
+        expect(allDaySnapshot.briefing?.sections.contains(where: { $0.kind.title == "Upcoming" }) == true,
+               "future Calendar event appears in Upcoming")
         if let item = allDaySnapshot.briefing?.items.first {
             var legacy = try JSONSerialization.jsonObject(with: JSONEncoder().encode(item)) as? [String: Any] ?? [:]
             legacy.removeValue(forKey: "isAllDay")

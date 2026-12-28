@@ -1,5 +1,9 @@
 import Foundation
 import EventKit
+
+enum AppleContextChanges {
+    static let calendarAndReminders = Notification.Name.EKEventStoreChanged
+}
 import Contacts
 
 actor CalendarContextSource: ContextSource {
@@ -30,22 +34,50 @@ actor CalendarContextSource: ContextSource {
         }.prefix(21).map(Self.item)
     }
 
-    /// Step 9 uses a complete bounded snapshot, without changing live-query semantics.
-    func informationSnapshot(window: DateInterval, limit: Int) throws -> (items: [SuzzmeContextItem], complete: Bool) {
+    func preparationSnapshot(in window: DateInterval) throws -> (items: [SuzzmeContextItem], complete: Bool) {
         guard Self.status == .authorized else { throw SuzzmeContextError.sourceUnavailable(identifier) }
         try Task.checkCancellation()
         store.reset()
         let events = store.events(matching: store.predicateForEvents(withStart: window.start, end: window.end, calendars: nil))
+            .filter { $0.status != .canceled }
             .sorted { $0.startDate < $1.startDate }
+        let limit = 100
+        return (events.prefix(limit).map { Self.item($0, includeAgenda: true) }, events.count <= limit)
+    }
+
+    func actionTarget(identifier: String) throws -> SuzzmeContextItem? {
+        guard Self.status == .authorized else { throw SuzzmeContextError.sourceUnavailable(self.identifier) }
+        store.reset()
+        guard let event = store.event(withIdentifier: identifier), event.status != .canceled else { return nil }
+        return Self.item(event)
+    }
+
+    /// Step 9 uses a complete bounded snapshot, without changing live-query semantics.
+    func informationSnapshot(window: DateInterval, limit: Int, briefing: Bool = false) throws -> (items: [SuzzmeContextItem], complete: Bool) {
+        guard Self.status == .authorized else { throw SuzzmeContextError.sourceUnavailable(identifier) }
+        try Task.checkCancellation()
+        store.reset()
+        // EventKit uses overlap and an exclusive end. Summary occurrences
+        // are selected by start time, including the scheduled cutoff itself.
+        let end = briefing ? window.end.addingTimeInterval(1) : window.end
+        let events = store.events(matching: store.predicateForEvents(withStart: window.start, end: end, calendars: nil))
+            .filter { !briefing || window.contains($0.startDate) }
+            .sorted { briefing ? $0.startDate > $1.startDate : $0.startDate < $1.startDate }
         let bounded = events.prefix(max(0, min(limit, 100)))
         let items = bounded.compactMap { event -> SuzzmeContextItem? in
             guard let identifier = Self.informationIdentifier(event) else { return nil }
-            return .init(sourceIdentifier: identifier, content: event.title ?? "", timestamp: event.lastModifiedDate ?? event.creationDate ?? window.start,
-                         entities: event.calendarItemExternalIdentifier.map { ["ical:" + $0] } ?? [], metadata: ["title": event.title ?? "", "notes": event.notes ?? "", "location": event.location ?? "",
+            var entities: [String] = []
+            if let uid = event.calendarItemExternalIdentifier, !uid.isEmpty, uid.count <= 55 {
+                entities.append("ical:" + uid)
+            }
+            if event.status == .canceled && event.lastModifiedDate == nil { entities.append("unknown-change-time") }
+            let title = event.title?.isEmpty == false ? event.title ?? "Untitled event" : "Untitled event"
+            return .init(sourceIdentifier: identifier, content: title, timestamp: event.lastModifiedDate ?? event.creationDate ?? event.startDate,
+                         entities: entities, metadata: ["title": title, "notes": event.notes ?? "", "location": event.location ?? "",
                          "start": ISO8601DateFormatter().string(from: event.startDate), "end": ISO8601DateFormatter().string(from: event.endDate),
                          "cancelled": String(event.status == .canceled), "allDay": String(event.isAllDay)])
         }
-        return (items, events.count <= limit && items.count == bounded.count)
+        return (items, events.count == bounded.count && items.count == bounded.count)
     }
 
     static var status: SuzzmePermissionState {
@@ -65,30 +97,37 @@ actor CalendarContextSource: ContextSource {
         return identifier + occurrence
     }
 
-    private static func item(_ event: EKEvent) -> SuzzmeContextItem {
+    private static func item(_ event: EKEvent) -> SuzzmeContextItem { item(event, includeAgenda: false) }
+
+    private static func item(_ event: EKEvent, includeAgenda: Bool) -> SuzzmeContextItem {
         let names = event.attendees?.compactMap(\.name) ?? []
         let location = event.location?.trimmingCharacters(in: .whitespacesAndNewlines)
         let calendarName = event.calendar.title
         var content = event.title ?? "Untitled event"
         if let location, !location.isEmpty { content += " at \(location)" }
+        var metadata = [
+            "source": "calendar", "icalUID": event.calendarItemExternalIdentifier ?? "", "calendar": calendarName, "title": event.title ?? "",
+            "informationIdentifier": informationIdentifier(event) ?? "",
+            "calendarID": event.calendar.calendarIdentifier, "fingerprint": SuzzmeEventKitFingerprint.event(event),
+            "recurring": String(event.hasRecurrenceRules || event.isDetached), "attendees": String(event.hasAttendees),
+            "writable": String(event.calendar.allowsContentModifications), "free": String(event.availability == .free),
+            "start": ISO8601DateFormatter().string(from: event.startDate),
+            "end": ISO8601DateFormatter().string(from: event.endDate),
+            "allDay": String(event.isAllDay),
+            "location": location ?? ""
+        ]
+        if includeAgenda, let notes = event.notes, notes.count <= 4_000 {
+            metadata["preparationNotes"] = notes
+        }
         return SuzzmeContextItem(
             sourceIdentifier: event.eventIdentifier ?? UUID().uuidString,
             content: content,
-            timestamp: event.creationDate ?? event.startDate,
+            timestamp: event.lastModifiedDate ?? event.creationDate ?? event.startDate,
             entities: names,
             intent: .event,
             importance: event.availability == .busy ? .important : .normal,
             sensitivity: .personal,
-            metadata: [
-                "source": "calendar", "icalUID": event.calendarItemExternalIdentifier ?? "", "calendar": calendarName, "title": event.title ?? "",
-                "informationIdentifier": informationIdentifier(event) ?? "",
-                "calendarID": event.calendar.calendarIdentifier, "fingerprint": SuzzmeEventKitFingerprint.event(event),
-                "recurring": String(event.hasRecurrenceRules), "attendees": String(event.hasAttendees),
-                "start": ISO8601DateFormatter().string(from: event.startDate),
-                "end": ISO8601DateFormatter().string(from: event.endDate),
-                "allDay": String(event.isAllDay),
-                "location": location ?? ""
-            ],
+            metadata: metadata,
             expiration: event.endDate,
             confidence: 1
         )
@@ -151,7 +190,7 @@ actor RemindersContextSource: ContextSource {
                     }
                     let snapshots = selected.prefix(max(0, min(limit, 100)) + 1).map { reminder in
                         SuzzmeContextItem(sourceIdentifier: reminder.calendarItemIdentifier, content: reminder.title ?? "",
-                                          timestamp: reminder.lastModifiedDate ?? reminder.creationDate ?? window.start,
+                                          timestamp: reminder.lastModifiedDate ?? reminder.creationDate ?? .distantPast,
                                           metadata: ["title": reminder.title ?? "", "notes": reminder.notes ?? "", "completed": String(reminder.isCompleted),
                                           "due": reminder.dueDateComponents?.date.map { ISO8601DateFormatter().string(from: $0) } ?? ""])
                     }
@@ -192,7 +231,7 @@ actor RemindersContextSource: ContextSource {
                     values = Array(values.prefix(max(0, min(selection.limit, 100))))
                 }
                 let snapshots = values.map { reminder in
-                    ReminderSnapshot(identifier: reminder.calendarItemIdentifier, title: reminder.title ?? "Untitled reminder", createdAt: reminder.creationDate ?? .now, dueDate: reminder.dueDateComponents?.date, isCompleted: reminder.isCompleted, priority: reminder.priority, list: reminder.calendar.title, calendarID: reminder.calendar.calendarIdentifier, fingerprint: SuzzmeEventKitFingerprint.reminder(reminder), recurring: reminder.hasRecurrenceRules)
+                    ReminderSnapshot(identifier: reminder.calendarItemIdentifier, title: reminder.title ?? "Untitled reminder", modifiedAt: reminder.lastModifiedDate ?? reminder.creationDate ?? .distantPast, dueDate: reminder.dueDateComponents?.date, isCompleted: reminder.isCompleted, priority: reminder.priority, list: reminder.calendar.title, calendarID: reminder.calendar.calendarIdentifier, fingerprint: SuzzmeEventKitFingerprint.reminder(reminder), recurring: reminder.hasRecurrenceRules)
                 }
                 continuation.resume(returning: snapshots)
             }
@@ -202,7 +241,7 @@ actor RemindersContextSource: ContextSource {
     private static func item(_ reminder: ReminderSnapshot) -> SuzzmeContextItem {
         let priority = Self.importance(forNativePriority: reminder.priority)
         return SuzzmeContextItem(
-            sourceIdentifier: reminder.identifier, content: reminder.title, timestamp: reminder.createdAt,
+            sourceIdentifier: reminder.identifier, content: reminder.title, timestamp: reminder.modifiedAt,
             entities: [], intent: .reminder, importance: priority, sensitivity: .personal,
             metadata: ["calendarID": reminder.calendarID, "fingerprint": reminder.fingerprint, "recurring": String(reminder.recurring), "source": "reminders", "list": reminder.list, "completed": String(reminder.isCompleted), "priority": String(reminder.priority), "due": reminder.dueDate.map { ISO8601DateFormatter().string(from: $0) } ?? ""],
             expiration: nil, confidence: 1
@@ -210,7 +249,7 @@ actor RemindersContextSource: ContextSource {
     }
 
     private struct ReminderSnapshot: Sendable {
-        let identifier: String; let title: String; let createdAt: Date; let dueDate: Date?; let isCompleted: Bool; let priority: Int; let list: String; let calendarID: String; let fingerprint: String; let recurring: Bool
+        let identifier: String; let title: String; let modifiedAt: Date; let dueDate: Date?; let isCompleted: Bool; let priority: Int; let list: String; let calendarID: String; let fingerprint: String; let recurring: Bool
     }
 
     /// EventKit: 1–4 high, 5 medium, 6–9 low, 0 unspecified.
@@ -225,15 +264,25 @@ actor RemindersContextSource: ContextSource {
 
 actor ContactsContextSource: ContextSource {
     let identifier = "contacts"
-    private let store = CNContactStore()
+    private var _store: CNContactStore?
+    private var store: CNContactStore {
+        if let existing = _store { return existing }
+        let s = CNContactStore()
+        _store = s
+        return s
+    }
 
     func fetchContext(for request: SuzzmeContextRequest) async throws -> [SuzzmeContextItem] {
         guard Self.status == .authorized else { throw SuzzmeContextError.sourceUnavailable(identifier) }
         let terms = request.query.entities.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { $0.count >= 3 }
         guard !terms.isEmpty else { return [] }
         let keys: [CNKeyDescriptor] = [CNContactIdentifierKey as CNKeyDescriptor, CNContactGivenNameKey as CNKeyDescriptor, CNContactFamilyNameKey as CNKeyDescriptor, CNContactNicknameKey as CNKeyDescriptor, CNContactOrganizationNameKey as CNKeyDescriptor, CNContactEmailAddressesKey as CNKeyDescriptor, CNContactPhoneNumbersKey as CNKeyDescriptor]
-        let contacts = try store.unifiedContacts(matching: CNContact.predicateForContacts(matchingName: terms.joined(separator: " ")), keysToFetch: keys)
-        return contacts.filter { Self.matches($0, terms: terms) }.prefix(request.limit).map { Self.item($0, detail: request.query.contactDetail) }
+        do {
+            let contacts = try store.unifiedContacts(matching: CNContact.predicateForContacts(matchingName: terms.joined(separator: " ")), keysToFetch: keys)
+            return contacts.filter { Self.matches($0, terms: terms) }.prefix(request.limit).map { Self.item($0, detail: request.query.contactDetail) }
+        } catch {
+            return []
+        }
     }
 
     static var status: SuzzmePermissionState {

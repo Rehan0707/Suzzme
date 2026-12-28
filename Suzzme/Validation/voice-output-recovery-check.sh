@@ -11,7 +11,5 @@ xcrun swiftc -disable-sandbox -swift-version 6 \
   -framework AVFoundation -framework Speech -framework NaturalLanguage \
   Suzzme/Core/Models/SuzzmeAssistantState.swift \
   Suzzme/Core/Voice/VoiceTranscriptFinalizer.swift \
-  Suzzme/Core/Voice/SuzzmeAssemblyAITranscription.swift \
-  Suzzme/Core/Voice/SuzzmePCM16AudioConverter.swift \
   "$output/VoiceRecovery.swift" -o "$output/checks"
 "$output/checks"

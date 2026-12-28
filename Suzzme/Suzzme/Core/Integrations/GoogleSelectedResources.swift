@@ -9,6 +9,7 @@ struct GoogleResourceSelection: Codable, Sendable, Equatable {
     var generation: UUID
     var lastSuccess: Date?
     var health: InformationHealthState = .permissionRequired
+    var recordCount: Int?
 }
 
 enum GoogleSelectionPolicy {
@@ -71,11 +72,14 @@ extension GoogleProviderScopeStore {
         selectionLock.lock(); defer { selectionLock.unlock() }
         defaults.removeObject(forKey: selectionKey(service, accountID))
     }
-    static func record(_ service: IntegrationID, accountID: String, generation: UUID, health: InformationHealthState, success: Date?, defaults: UserDefaults = .standard) {
+    static func record(_ service: IntegrationID, accountID: String, generation: UUID, health: InformationHealthState, success: Date?, recordCount: Int? = nil, defaults: UserDefaults = .standard) {
         selectionLock.lock(); defer { selectionLock.unlock() }
         guard var value = selection(service, accountID: accountID, defaults: defaults), value.generation == generation else { return }
         value.health = health
-        if let success { value.lastSuccess = success }
+        if let success {
+            value.lastSuccess = success
+            value.recordCount = recordCount
+        }
         if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: selectionKey(service, accountID)) }
     }
     private static func selectionKey(_ service: IntegrationID, _ accountID: String) -> String {

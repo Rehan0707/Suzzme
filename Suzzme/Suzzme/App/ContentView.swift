@@ -41,62 +41,15 @@ struct ContentView: View {
     }
 
     var body: some View {
-        Group {
-            switch launchPhase {
-            case .splash:
-                SplashView()
-            case .authentication:
-                SignInView(
-                    onContinue: {
-                        continueAsGuest = false
-                        advancePastAuthentication()
-                    },
-                    onGuestContinue: {
-                        continueAsGuest = true
-                        advancePastAuthentication()
-                    }
-                )
-            case .mascotSelection:
-                MascotSelectionView { color in
-                    selectedMascotColor = color.rawValue
-                    didChooseMascotColor = true
-                    if let uid = Auth.auth().currentUser?.uid {
-                        UserDefaults.standard.set(true, forKey: AccountWelcomeProgress.colorChosenKey(for: uid))
-                        UserDefaults.standard.set(color.rawValue, forKey: AccountWelcomeProgress.colorKey(for: uid))
-                    }
-                    SuzzmeMascotAppearance.shared.select(color)
-                    #if os(macOS)
-                    SuzzmeAppIconController.apply(color)
-                    #endif
-                    #if DEBUG
-                    if ProcessInfo.processInfo.arguments.contains("--replay-onboarding") {
-                        launchPhase = .onboarding
-                    } else {
-                        launchPhase = Auth.auth().currentUser == nil && hasCompletedWelcome ? .app : .onboarding
-                    }
-                    #else
-                    launchPhase = Auth.auth().currentUser == nil && hasCompletedWelcome ? .app : .onboarding
-                    #endif
-                }
-            case .onboarding:
-                OnboardingView {
-                    hasCompletedWelcome = true
-                    if let uid = Auth.auth().currentUser?.uid {
-                        UserDefaults.standard.set(true, forKey: AccountWelcomeProgress.onboardingCompleteKey(for: uid))
-                    }
-                    launchPhase = .app
-                }
-            case .app:
-                appContent
-                    .id(observedAccountID)
-            }
+        ZStack {
+            launchContent.transition(.opacity)
         }
         .animation(SuzzmeTheme.Motion.transition(reduceMotion: reduceMotion), value: launchPhase)
         .preferredColorScheme(selectedAppearance.colorScheme)
         .onChange(of: selectedMascotColor) { _, rawValue in
             let color = SuzzmeMascotColor(rawValue: rawValue) ?? .blue
             SuzzmeMascotAppearance.shared.synchronizeStoredColor(rawValue)
-            if let uid = Auth.auth().currentUser?.uid {
+            if FirebaseApp.isConfigured, let uid = Auth.auth().currentUser?.uid {
                 UserDefaults.standard.set(rawValue, forKey: AccountWelcomeProgress.colorKey(for: uid))
             }
             #if os(iOS)
@@ -121,11 +74,16 @@ struct ContentView: View {
             launchPhase = .authentication
         }
         .task { await observeAccountChanges() }
+        .task(id: companionRefreshKey) {
+            guard launchPhase == .app, scenePhase == .active, observedAccountID != nil else { return }
+            await environment.voice.warmUpBriefingVoice()
+        }
         #if os(iOS)
-        .onReceive(NotificationCenter.default.publisher(for: CompanionPushRegistration.received)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: CompanionPushRegistration.received)) { notification in
+            let preparedReview = notification.object as? String == SummaryNotificationNavigation.Destination.preparedReview.rawValue
             Task {
                 await environment.loadCompanionSummary()
-                if scenePhase == .active { environment.readDueCompanionUpdates() }
+                if scenePhase == .active, !preparedReview { environment.readDueCompanionUpdates() }
             }
         }
         .task(id: companionRefreshKey) {
@@ -159,8 +117,61 @@ struct ContentView: View {
         }
     }
 
+    @ViewBuilder private var launchContent: some View {
+        switch launchPhase {
+        case .splash:
+            SplashView()
+        case .authentication:
+            SignInView(
+                onContinue: {
+                    continueAsGuest = false
+                    advancePastAuthentication()
+                },
+                onGuestContinue: {
+                    continueAsGuest = true
+                    advancePastAuthentication()
+                }
+            )
+        case .mascotSelection:
+            MascotSelectionView { color in
+                selectedMascotColor = color.rawValue
+                didChooseMascotColor = true
+                if FirebaseApp.isConfigured, let uid = Auth.auth().currentUser?.uid {
+                    UserDefaults.standard.set(true, forKey: AccountWelcomeProgress.colorChosenKey(for: uid))
+                    UserDefaults.standard.set(color.rawValue, forKey: AccountWelcomeProgress.colorKey(for: uid))
+                }
+                SuzzmeMascotAppearance.shared.select(color)
+                Task { await environment.companionAppearance.colorChanged(color.rawValue) }
+                #if os(macOS)
+                SuzzmeAppIconController.apply(color)
+                #endif
+                let hasFirebaseUser = FirebaseApp.isConfigured && Auth.auth().currentUser != nil
+                #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--replay-onboarding") {
+                    launchPhase = .onboarding
+                } else {
+                    launchPhase = !hasFirebaseUser && hasCompletedWelcome ? .app : .onboarding
+                }
+                #else
+                launchPhase = !hasFirebaseUser && hasCompletedWelcome ? .app : .onboarding
+                #endif
+            }
+        case .onboarding:
+            OnboardingView {
+                hasCompletedWelcome = true
+                if FirebaseApp.isConfigured, let uid = Auth.auth().currentUser?.uid {
+                    UserDefaults.standard.set(true, forKey: AccountWelcomeProgress.onboardingCompleteKey(for: uid))
+                }
+                launchPhase = .app
+            }
+        case .app:
+            appContent
+                .id(observedAccountID)
+        }
+    }
+
     private func advancePastAuthentication() {
-        let uid = Auth.auth().currentUser?.uid
+        let uid = !FirebaseApp.isConfigured ? nil : Auth.auth().currentUser?.uid
         if let uid, let savedColor = UserDefaults.standard.string(forKey: AccountWelcomeProgress.colorKey(for: uid)) {
             selectedMascotColor = savedColor
             SuzzmeMascotAppearance.shared.synchronizeStoredColor(savedColor)
@@ -184,13 +195,14 @@ struct ContentView: View {
     }
 
     private func observeAccountChanges() async {
-        guard FirebaseApp.app() != nil else {
+        guard FirebaseApp.isConfigured else {
             continueAsGuest = false
             launchPhase = .authentication
             return
         }
         let (updates, continuation) = AsyncStream<String?>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let auth = Auth.auth()
+        continuation.yield(auth.currentUser?.uid)
         let listener = auth.addStateDidChangeListener { _, user in
             continuation.yield(user?.uid)
         }
@@ -216,6 +228,30 @@ struct ContentView: View {
                 #endif
             }
             if initial {
+                #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--app") {
+                    launchPhase = .app
+                    return
+                }
+                if ProcessInfo.processInfo.arguments.contains("--mascot-selection") {
+                    launchPhase = .mascotSelection
+                    return
+                }
+                if ProcessInfo.processInfo.arguments.contains("--onboarding") {
+                    launchPhase = .onboarding
+                    return
+                }
+                if ProcessInfo.processInfo.arguments.contains("--auth") || ProcessInfo.processInfo.arguments.contains("--sign-in") {
+                    continueAsGuest = false
+                    launchPhase = .authentication
+                    return
+                }
+                if ProcessInfo.processInfo.arguments.contains("--guest") || ProcessInfo.processInfo.arguments.contains("--skip-auth") {
+                    continueAsGuest = true
+                    advancePastAuthentication()
+                    return
+                }
+                #endif
                 continueAsGuest = false
                 launchPhase = AccountWelcomeProgress.launchPhase(uid: uid, defaults: .standard)
                 if uid != nil { advancePastAuthentication() }
@@ -228,33 +264,40 @@ struct ContentView: View {
         }
     }
 
-    #if os(iOS)
     private var companionRefreshKey: String {
         "\(observedAccountID ?? "")|\(launchPhase == .app)|\(scenePhase == .active)"
     }
-    #endif
 
     private func handleOpenURL(_ url: URL) {
         #if os(iOS)
-        if let route = BrowserIntegrationRoute.parse(url) {
-            browserInvitation = IOSBrowserInvitation(route: route)
-        } else if url.scheme == "suzzme", url.host == "ask" {
+        if url.scheme == "suzzme", url.host == "ask" {
             showsActivityConversation = true
         } else if url.scheme == "suzzme", url.host == "summary" {
             // A cold widget/ActivityKit launch can arrive before Firebase's
             // initial account callback. Keep the route behind authentication.
             pendingSummaryLink = launchPhase != .app
             if !pendingSummaryLink { router.selection = .briefing }
-        } else { environment.handleGmailSignInURL(url) }
+        } else {
+            environment.handleGmailSignInURL(url)
+        }
         #else
-        globalInvocation.handleOpenURL(url)
+        if BrowserIntegrationRoute.parse(url) == nil {
+            globalInvocation.handleOpenURL(url)
+        }
         #endif
     }
 
     private func openScheduledSummaryIfNeeded() {
-        guard launchPhase == .app, SummaryNotificationNavigation.consumeOpen() else { return }
-        router.selection = .briefing
+        guard launchPhase == .app, let destination = SummaryNotificationNavigation.consumeOpen() else { return }
+        router.selection = switch destination {
+        case .dailySummary: .briefing
+        case .today: .today
+        case .preparedReview: .home
+        }
         #if os(iOS)
+        if destination == .preparedReview {
+            router.preparedReviewRevision &+= 1
+        }
         if CompanionSummaryStore.currentUser != nil {
             Task { await environment.loadCompanionSummary() }
         } else {
@@ -301,7 +344,7 @@ struct ContentView: View {
                 router.selection = .briefing
             }
         }
-        .sheet(isPresented: $showsActivityConversation) {
+        .suzzmeConversationPresentation(isPresented: $showsActivityConversation) {
             AskSuzzmeView()
         }
         #endif
@@ -311,6 +354,27 @@ struct ContentView: View {
         }
         .task(id: environment.voice.briefingLifecycleRevision) {
             await environment.consumeBriefingVoiceLifecycle()
+        }
+        #endif
+        .onReceive(NotificationCenter.default.publisher(for: InvocationCoordinator.dailySummaryRequested)) { _ in
+            guard launchPhase == .app, scenePhase == .active else { return }
+            Task { await environment.consumeSystemDailySummaryIfNeeded() }
+        }
+        #if os(macOS)
+        .task(id: scenePhase == .active && launchPhase == .app) {
+            guard scenePhase == .active, launchPhase == .app else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(120)) } catch { return }
+                guard !environment.selectedWhatsAppChats.isEmpty,
+                      !environment.isRefreshingInformation, !environment.isPreparingBriefing else { continue }
+                let previous = Set(environment.informationEvents.filter { $0.source == .whatsapp && $0.entities.contains("announcement") }.map(\.fingerprint))
+                await environment.refreshInformation(source: .whatsapp)
+                guard !Task.isCancelled else { return }
+                let current = Set(environment.informationEvents.filter { $0.source == .whatsapp && $0.entities.contains("announcement") }.map(\.fingerprint))
+                if !current.subtracting(previous).isEmpty {
+                    await environment.prepareProactiveBriefing(background: true)
+                }
+            }
         }
         #endif
         .task(id: scenePhase) {
@@ -335,9 +399,7 @@ struct ContentView: View {
             await environment.restoreGmailSignIn()
             await environment.loadProactiveState()
             await environment.refreshSourcePermissions()
-            await environment.loadWatchedLinks()
-            await environment.refreshInformation()
-            await environment.prepareProactiveBriefing()
+            await environment.prepareProactiveBriefing(refresh: true)
             #endif
             openScheduledSummaryIfNeeded()
             await environment.consumeSystemDailySummaryIfNeeded()
@@ -410,12 +472,10 @@ private struct IOSBrowserIntegrationInvitation: View {
             WhatsAppLocalView().environment(environment)
             #else
             ContentUnavailableView("Connect WhatsApp on your Mac", systemImage: "desktopcomputer",
-                                   description: Text("Choose WhatsApp chats in Suzzme on your Mac. This iPhone receives the Daily Summary you choose to share."))
+                                   description: Text("Choose WhatsApp chats in Suzzme on your Mac. WhatsApp updates stay on your Mac."))
             #endif
         case .linear:
             LinearConnectionSheet().environment(environment)
-        case .googleCalendar:
-            ComposioIntegrationsView(initialServiceID: "googlecalendar").environment(environment)
         default:
             if let recipe = ProviderReadRecipe.find(route.service) {
                 if recipe.googleScope != nil { GoogleProviderConnectionView(recipe: recipe).environment(environment) }

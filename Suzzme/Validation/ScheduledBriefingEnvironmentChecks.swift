@@ -66,6 +66,20 @@ struct ScheduledEnvironmentHealth: Equatable {
     let state: State
 }
 
+enum InformationSourceID: Hashable { case calendar, reminders
+    static let dailySummarySources: Set<Self> = [.calendar, .reminders]
+}
+enum CompanionSummaryStore {
+    struct User { let uid: String }
+    static let currentUser: User? = User(uid: "synthetic-user")
+}
+struct ScheduledSummaryEdition: Equatable {
+    let key: String
+    let timeZoneIdentifier: String
+    let nextDelivery: Date
+    let checks: [String: String]
+}
+
 protocol ContextSource { var identifier: String { get } }
 struct ScheduledEnvironmentSource: ContextSource { let identifier: String }
 struct SuzzmeItemContextSource: ContextSource {
@@ -77,6 +91,9 @@ struct SuzzmeItemContextSource: ContextSource {
     let calls: ScheduledEnvironmentCalls
     var failure: ScheduledEnvironmentFailure?
     var refreshForces: [Bool] = []
+    var refreshSources: [Set<InformationSourceID>] = []
+    var refreshCutoffs: [Date] = []
+    var healthReads = 0
     var healthResult: [ScheduledEnvironmentHealth] = [
         .init(enabled: true, state: .healthy),
         .init(enabled: true, state: .unavailable),
@@ -87,14 +104,17 @@ struct SuzzmeItemContextSource: ContextSource {
 
     init(calls: ScheduledEnvironmentCalls) { self.calls = calls }
 
-    func refresh(force: Bool) async throws {
+    func refresh(sources: Set<InformationSourceID>, force: Bool, now: Date, briefingCutoff: Date, briefingCalendar: Calendar) async throws {
         refreshForces.append(force)
+        refreshSources.append(sources)
+        refreshCutoffs.append(briefingCutoff)
         await calls.record("refresh")
         if failure == .source { throw ScheduledEnvironmentFailure.source }
     }
 
     func health() async throws -> [ScheduledEnvironmentHealth] {
-        await calls.record("health")
+        healthReads += 1
+        await calls.record("health.\(healthReads)")
         if failure == .health { throw ScheduledEnvironmentFailure.health }
         return healthResult
     }
@@ -116,6 +136,8 @@ struct SuzzmeItemContextSource: ContextSource {
     var preparedSourceIDs: [String] = []
     var preparedProfileName: String?
     var sessionMemoryOptions: [Bool] = []
+    var preparedCutoff: Date?
+    var preparedEdition: ScheduledSummaryEdition?
 
     init(calls: ScheduledEnvironmentCalls) { self.calls = calls }
 
@@ -125,7 +147,10 @@ struct SuzzmeItemContextSource: ContextSource {
         return preferences
     }
 
-    func prepareProactiveBriefing(from sources: [any ContextSource], profileName: String?, rememberInSession: Bool = true) async throws -> UUID {
+    func prepareProactiveBriefing(from sources: [any ContextSource], now: Date, profileName: String?, rememberInSession: Bool = true,
+                                  calendar: Calendar, summaryCutoff: Date, edition: ScheduledSummaryEdition?) async throws -> UUID {
+        preparedCutoff = summaryCutoff
+        preparedEdition = edition
         preparedSourceIDs = sources.map(\.identifier)
         preparedProfileName = profileName
         sessionMemoryOptions.append(rememberInSession)
@@ -182,6 +207,12 @@ struct SuzzmeItemContextSource: ContextSource {
     var informationEvents: [String] = ["previous-event"]
     var proactiveError: String? = "previous-error"
     var scheduledBriefingNoticeID: UUID?
+    var sharedOwners: [String?] = []
+
+    // Manual retry is a separate path; these checks run scheduled slots only.
+    func retryScheduledSources(_ information: ScheduledEnvironmentInformation, now: Date) async throws { calls.values.append("retry") }
+    func editionChecks(_ health: [ScheduledEnvironmentHealth]) -> [String: String] { ["reads": "\(health.count)"] }
+    func publishCompanionSummary(_ snapshot: ScheduledEnvironmentSnapshot, ownerUID: String?) async { sharedOwners.append(ownerUID) }
 
     init() {
         core = ScheduledEnvironmentCore(calls: calls)
@@ -194,7 +225,7 @@ struct SuzzmeItemContextSource: ContextSource {
     static var passed = 0
     static var failed = 0
     static let schedule = ScheduledBriefingSchedule(hour: 8, minute: 0, timeZoneIdentifier: "Asia/Kolkata")
-    static let stages = ["preferences.1", "refresh", "prepare", "health", "preferences.2", "snapshot"]
+    static let stages = ["preferences.1", "refresh", "health.1", "prepare", "health.2", "preferences.2", "snapshot"]
 
     static func expect(_ condition: Bool, _ message: String) {
         print("\(condition ? "PASS" : "FAIL") \(message)")
@@ -214,7 +245,7 @@ struct SuzzmeItemContextSource: ContextSource {
     static func unchangedPublication(_ environment: ScheduledBriefingEnvironmentHarness) -> Bool {
         environment.proactiveSnapshot == .previous && environment.scheduledBriefingNoticeID == nil
             && environment.informationHealth.isEmpty && environment.informationEvents == ["previous-event"]
-            && environment.proactiveError == "previous-error"
+            && environment.proactiveError == "previous-error" && environment.sharedOwners.isEmpty
     }
 
     static func preflight() async {
@@ -255,15 +286,25 @@ struct SuzzmeItemContextSource: ContextSource {
 
     static func successfulPreparation() async {
         let environment = ScheduledBriefingEnvironmentHarness()
+        let slot = schedule.slot(on: .now)
         let result = await run(environment)
         guard case .success(let output) = result else { expect(false, "enabled summary prepares successfully"); return }
-        expect(environment.calls.values == ["preferences.1", "items", "refresh", "prepare", "health", "preferences.2", "snapshot"],
+        expect(environment.calls.values == ["preferences.1", "items", "refresh", "health.1", "prepare", "health.2", "preferences.2", "snapshot"],
                "scheduled work refreshes the existing engine and revalidates its snapshot as the final await")
         expect(environment.information?.refreshForces == [true]
             && environment.core.preparedSourceIDs == ["calendar", "reminders", "items"]
             && environment.core.preparedProfileName == environment.profileName
             && environment.core.sessionMemoryOptions == [false],
                "summary uses the supplied source engine and existing permitted context sources")
+        expect(environment.information?.refreshSources == [InformationSourceID.dailySummarySources]
+            && environment.information?.refreshCutoffs == [slot.scheduledAt]
+            && environment.core.preparedCutoff == slot.scheduledAt
+            && environment.core.preparedEdition?.key == slot.key
+            && environment.core.preparedEdition?.timeZoneIdentifier == "Asia/Kolkata"
+            && (environment.core.preparedEdition?.nextDelivery ?? .distantPast) > slot.scheduledAt,
+               "the edition covers only information up to its scheduled time")
+        expect(environment.sharedOwners == ["synthetic-user"],
+               "the summary is shared once, for the account that owned the run")
         expect(output.generatedAt == environment.core.snapshot.generatedAt
             && output.briefingID == environment.core.snapshot.briefing?.id
             && output.itemCount == 3 && output.sourceCount == 2 && output.limitationCount == 3,

@@ -74,8 +74,9 @@ struct SuzzmeCalendarAction: Codable, Sendable, Equatable {
     var targetIdentifier: String?
     var calendarIdentifier: String?
     var expectedFingerprint: String?
+    var requiresFreeSlot: Bool?
 
-    init(title: String, startDate: Date? = nil, endDate: Date? = nil, targetDay: Date? = nil, targetIdentifier: String? = nil, calendarIdentifier: String? = nil, expectedFingerprint: String? = nil) {
+    init(title: String, startDate: Date? = nil, endDate: Date? = nil, targetDay: Date? = nil, targetIdentifier: String? = nil, calendarIdentifier: String? = nil, expectedFingerprint: String? = nil, requiresFreeSlot: Bool? = nil) {
         self.title = title
         self.startDate = startDate
         self.endDate = endDate
@@ -83,6 +84,7 @@ struct SuzzmeCalendarAction: Codable, Sendable, Equatable {
         self.targetIdentifier = targetIdentifier
         self.calendarIdentifier = calendarIdentifier
         self.expectedFingerprint = expectedFingerprint
+        self.requiresFreeSlot = requiresFreeSlot
     }
 }
 
@@ -175,6 +177,7 @@ enum SuzzmeCapabilityError: LocalizedError, Sendable {
     case staleRequest
     case targetMissing
     case targetChanged
+    case slotUnavailable
     case ambiguousTarget
     case ambiguousTargets([String])
     case verificationFailed
@@ -190,6 +193,7 @@ enum SuzzmeCapabilityError: LocalizedError, Sendable {
         case .staleRequest: "That action is no longer active."
         case .targetMissing: "That item is no longer available."
         case .targetChanged: "That item changed before the action was confirmed."
+        case .slotUnavailable: "That time is no longer open. Refresh Today for new options."
         case let .ambiguousTargets(names): "Which item do you mean? " + names.joined(separator: "; ")
         case .ambiguousTarget: "Suzzme needs you to choose the exact item first."
         case .verificationFailed: "I couldn’t verify that change. Please check Calendar or Reminders before trying again."

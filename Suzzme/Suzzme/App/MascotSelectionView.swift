@@ -17,9 +17,7 @@ struct MascotSelectionView: View {
 
     var body: some View {
         ZStack {
-            SuzzmeTheme.backgroundPrimary.ignoresSafeArea()
-            RadialGradient(colors: [selection.surfaceTint, .clear], center: .top, startRadius: 20, endRadius: 520)
-                .ignoresSafeArea()
+            SuzzmePresenceBackdrop(active: true, palette: selection)
 
             ScrollView {
                 VStack(spacing: SuzzmeTheme.Spacing.large) {
@@ -45,7 +43,7 @@ struct MascotSelectionView: View {
                 .frame(width: 48, height: 48)
                 .accessibilityHidden(true)
             Text("Choose your Suzzme")
-                .font(.largeTitle.weight(.semibold))
+                .font(SuzzmeTheme.Typography.display)
                 .multilineTextAlignment(.center)
                 .accessibilityAddTraits(.isHeader)
             Text("Pick a companion from the circle. Its color will shape the app around you.")
@@ -120,7 +118,7 @@ struct SuzzmeMascotColorOrbit: View {
                                 if selection == color {
                                     Circle()
                                         .fill(.ultraThinMaterial)
-                                        .overlay(Circle().strokeBorder(color.accent.opacity(0.7), lineWidth: 1.5))
+                                        .overlay { Circle().strokeBorder(color.accent.opacity(0.7), lineWidth: 1.5) }
                                 }
                             }
                             .contentShape(Circle())

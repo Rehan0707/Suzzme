@@ -1,6 +1,5 @@
 #if os(macOS)
 import SwiftUI
-import UniformTypeIdentifiers
 import AppKit
 
 struct WhatsAppLocalView: View {
@@ -8,313 +7,221 @@ struct WhatsAppLocalView: View {
     @State private var confirmsDisconnect = false
     @State private var selection: Set<String> = []
     @State private var isSaving = false
-    @AppStorage("suzzme.whatsapp.web.enabled") private var webEnabled = false
-    @State private var showingWebSyncSheet = false
-    @State private var webContactName = ""
-    @State private var webChatTranscript = ""
-    @State private var isSyncingWeb = false
-    @State private var webSyncFeedback: String?
+    @State private var isLoadingChats = true
+    @State private var saveFailed = false
+    @State private var isRefreshingChats = false
+    @State private var search = ""
+
+    private let onDone: (() -> Void)?
+    private let selectionLimit = 20
+
+    init(onDone: (() -> Void)? = nil) {
+        self.onDone = onDone
+    }
+
+    private var unavailableSelection: Set<String> {
+        selection.subtracting(environment.whatsAppChats.map(\.id))
+    }
+
+    private var hasSelectionChanges: Bool {
+        selection != environment.selectedWhatsAppChats || saveFailed
+    }
+
+    private var isBusy: Bool {
+        isLoadingChats || isSaving || isRefreshingChats
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.medium) {
-            // MARK: - WhatsApp Web Section Card
+        GeometryReader { window in
             VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.small) {
-                HStack {
-                    Image(systemName: "globe")
-                        .foregroundStyle(SuzzmeTheme.intelligencePrimary)
-                    Text("WhatsApp Web")
-                        .font(.headline)
-                        .foregroundStyle(SuzzmeTheme.textPrimary)
-                    Spacer()
-                    Toggle("", isOn: $webEnabled)
-                        .labelsHidden()
-                        .onChange(of: webEnabled) { _, enabled in
-                            Task {
-                                await WhatsAppWebAccess.shared.setEnabled(enabled)
-                                await environment.setInformationEnabled(.whatsapp, enabled: enabled)
-                            }
-                        }
-                }
-
-                Text("Pair the Suzzme browser extension, or use Direct Sync below. Visible chat messages are parsed locally on this Mac to extract actionable commitments and schedule times.")
-                    .font(.caption)
-                    .foregroundStyle(SuzzmeTheme.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                HStack(spacing: 10) {
-                    Button {
-                        showingWebSyncSheet = true
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "square.and.arrow.down.on.square")
-                            Text("Direct Web Sync / Paste Chat")
-                                .fontWeight(.medium)
-                        }
-                        .font(.subheadline)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(SuzzmeTheme.intelligencePrimary, in: RoundedRectangle(cornerRadius: 8))
-                        .foregroundStyle(.white)
+                header
+                if isLoadingChats {
+                    ProgressView("Loading WhatsApp chats…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if environment.whatsAppFolderConnected {
+                    searchControls
+                    chatList
+                    footer
+                } else {
+                    ScrollView { folderSetup }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if let onDone {
+                        Button("Close", action: onDone)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
                     }
-                    .buttonStyle(.plain)
-
-                    Button("Open WhatsApp Web") {
-                        if let url = URL(string: "https://web.whatsapp.com") {
-                            NSWorkspace.shared.open(url)
-                        }
-                    }
-                    .buttonStyle(.bordered)
                 }
-                .padding(.top, 4)
             }
-            .padding()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(SuzzmeTheme.controlFill, in: RoundedRectangle(cornerRadius: 12))
-
-            // MARK: - Local Mac Database Access Card
-            VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.small) {
-                HStack {
-                    Image(systemName: "internaldrive")
-                        .foregroundStyle(SuzzmeTheme.intelligencePrimary)
-                    Text("WhatsApp for Mac (Local Storage)")
-                        .font(.headline)
-                        .foregroundStyle(SuzzmeTheme.textPrimary)
-                }
-
-                Text("Choose WhatsApp's shared folder (`group.net.whatsapp.WhatsApp.shared`) on this Mac. Suzzme reads only chats you select, extracts commitments with on-device intelligence, and adds them to your Daily Summary.")
-                    .font(.caption)
-                    .foregroundStyle(SuzzmeTheme.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                HStack(spacing: 10) {
-                    Button(environment.whatsAppFolderConnected ? "Change WhatsApp Folder" : "Connect WhatsApp Folder") {
-                        chooseFolder()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .suzzmeProminentContrast()
-
-                    Button("Open WhatsApp for Mac") {
-                        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "net.whatsapp.WhatsApp") {
-                            NSWorkspace.shared.openApplication(at: url, configuration: .init())
-                        } else {
-                            NSWorkspace.shared.open(URL(string: "https://www.whatsapp.com/download")!)
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                }
-                .padding(.top, 2)
-
-                Button("Open Full Disk Access Settings") {
-                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
-                        NSWorkspace.shared.open(url)
-                    }
-                }
-                .buttonStyle(.borderless)
-                .font(.caption)
-            }
-            .padding()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(SuzzmeTheme.controlFill, in: RoundedRectangle(cornerRadius: 12))
-
-            // MARK: - Selected Chats Card
-            if environment.whatsAppFolderConnected {
-                VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.small) {
-                    Text("Selected Chats (\(selection.count)/20)")
-                        .font(.headline)
-                        .foregroundStyle(SuzzmeTheme.textPrimary)
-
-                    if environment.whatsAppChats.isEmpty {
-                        Text("No recent text chats were found, or WhatsApp has not synced them to this Mac.")
-                            .font(.caption)
-                            .foregroundStyle(SuzzmeTheme.textSecondary)
-                    } else {
-                        ForEach(environment.whatsAppChats) { chat in
-                            Toggle(isOn: Binding(
-                                get: { selection.contains(chat.id) },
-                                set: { enabled in
-                                    if enabled { selection.insert(chat.id) }
-                                    else { selection.remove(chat.id) }
-                                }
-                            )) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(chat.name).font(.body.weight(.medium))
-                                    Text("\(chat.messageCount) messages · Last active \(chat.lastMessage.formatted(date: .abbreviated, time: .shortened))")
-                                        .font(.caption).foregroundStyle(SuzzmeTheme.textSecondary)
-                                }
-                            }
-                            .disabled(!selection.contains(chat.id) && selection.count >= 20)
-                        }
-
-                        Button(isSaving ? "Saving…" : "Save Selected Chats") {
-                            isSaving = true
-                            Task {
-                                await environment.setWhatsAppChats(selection)
-                                isSaving = false
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(isSaving || selection == environment.selectedWhatsAppChats)
-                        .padding(.top, 4)
-                    }
-                }
-                .padding()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(SuzzmeTheme.controlFill, in: RoundedRectangle(cornerRadius: 12))
-            }
-
-            // MARK: - Status & Diagnostics Card
-            if let health = environment.informationHealth.first(where: { $0.source == .whatsapp }) {
-                HStack(spacing: 8) {
-                    Image(systemName: health.enabled ? "checkmark.circle.fill" : "pause.circle.fill")
-                        .foregroundStyle(health.enabled ? SuzzmeTheme.success : SuzzmeTheme.warning)
-                    Text("Status: \(health.enabled ? health.state.label : "Updates Off")")
-                        .font(.subheadline.weight(.medium))
-                    if let last = health.lastSuccess {
-                        Spacer()
-                        Text("Last checked \(last.formatted(date: .abbreviated, time: .shortened))")
-                            .font(.caption).foregroundStyle(SuzzmeTheme.textSecondary)
-                    }
-                }
-                .padding()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(SuzzmeTheme.controlFill, in: RoundedRectangle(cornerRadius: 12))
-            }
-
-            if let error = environment.whatsAppError {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(SuzzmeTheme.warning)
-                    Text(error)
-                        .font(.caption)
-                        .foregroundStyle(SuzzmeTheme.warning)
-                }
-                .padding(SuzzmeTheme.Spacing.small)
-            }
-
-            if environment.whatsAppFolderConnected {
-                Button("Disconnect WhatsApp", role: .destructive) {
-                    confirmsDisconnect = true
-                }
-                .buttonStyle(.bordered)
-                .padding(.top, 4)
-            }
+            .padding(.horizontal, SuzzmeTheme.Layout.compactInset)
+            .padding(.top, SuzzmeTheme.Spacing.large)
+            .padding(.bottom, SuzzmeTheme.Spacing.medium)
+            .frame(maxWidth: SuzzmeTheme.Layout.readingWidth)
+            .frame(width: window.size.width, height: window.size.height, alignment: .top)
         }
-        .sheet(isPresented: $showingWebSyncSheet) {
-            webSyncSheetView
-        }
+        .background(SuzzmeTheme.pageBackground)
+        .navigationTitle("WhatsApp")
+        .interactiveDismissDisabled(isSaving)
         .task {
             await environment.loadWhatsAppChats()
-            await environment.inspectInformation()
             selection = environment.selectedWhatsAppChats
+            isLoadingChats = false
+            await environment.inspectInformation()
         }
         .confirmationDialog("Disconnect WhatsApp and remove its local summaries?", isPresented: $confirmsDisconnect) {
             Button("Disconnect and remove summaries", role: .destructive) {
-                Task {
+                updateFolder {
                     await environment.disconnectWhatsApp()
-                    selection = []
                 }
             }
         }
     }
 
-    private var webSyncSheetView: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.medium) {
-                Text("Sync WhatsApp Web Chat")
-                    .font(.title2.weight(.semibold))
-
-                Text("Paste or sync messages from WhatsApp Web. Suzzme extracts actionable commitments and scheduled meeting times on-device to include in your Daily Summary and Day Planner.")
-                    .font(.subheadline)
+    private var header: some View {
+        VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.xxs) {
+            Text(environment.whatsAppFolderConnected ? "Choose chats & groups" : "Connect WhatsApp")
+                .font(.title.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            if environment.whatsAppFolderConnected {
+                Text("WhatsApp · \(selection.count) selected · \(environment.whatsAppChats.count) chats available")
+                    .font(.caption)
                     .foregroundStyle(SuzzmeTheme.textSecondary)
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Contact or Group Name")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(SuzzmeTheme.textSecondary)
-                    TextField("e.g. Vaibhav, Marketing Team", text: $webContactName)
-                        .textFieldStyle(.roundedBorder)
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("Chat Messages (Format: Speaker: Message)")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(SuzzmeTheme.textSecondary)
-                        Spacer()
-                        Button("Load Sample Chat") {
-                            webContactName = "Vaibhav"
-                            webChatTranscript = """
-                            Vaibhav: Hey Rehan, can you please review the audio draft before 4 PM today?
-                            You: Sure, I will check the audio and send my feedback.
-                            Vaibhav: Perfect, let's also do a quick sync call at 3:30 PM.
-                            """
-                        }
-                        .font(.caption)
-                        .buttonStyle(.borderless)
-                    }
-
-                    TextEditor(text: $webChatTranscript)
-                        .font(.system(.body, design: .monospaced))
-                        .frame(minHeight: 140)
-                        .padding(4)
-                        .background(Color.black.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(SuzzmeTheme.separator, lineWidth: 1))
-                }
-
-                if let feedback = webSyncFeedback {
-                    HStack(spacing: 6) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(SuzzmeTheme.success)
-                        Text(feedback)
-                            .font(.subheadline)
-                            .foregroundStyle(SuzzmeTheme.success)
-                    }
-                }
-
-                Spacer()
-
-                HStack(spacing: 12) {
-                    Button("Cancel") {
-                        showingWebSyncSheet = false
-                    }
-                    .buttonStyle(.plain)
-
-                    Spacer()
-
-                    Button {
-                        isSyncingWeb = true
-                        Task {
-                            let name = webContactName.trimmingCharacters(in: .whitespacesAndNewlines)
-                            let text = webChatTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-                            let success = await environment.syncWhatsAppWebChat(
-                                name: name.isEmpty ? "WhatsApp Chat" : name,
-                                text: text
-                            )
-                            isSyncingWeb = false
-                            if success {
-                                webSyncFeedback = "Synced into Daily Summary & Day Planner!"
-                                try? await Task.sleep(for: .seconds(1))
-                                showingWebSyncSheet = false
-                                webSyncFeedback = nil
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            if isSyncingWeb { ProgressView().controlSize(.small) }
-                            Text(isSyncingWeb ? "Analyzing & Syncing…" : "Sync to Daily Summary")
-                                .fontWeight(.semibold)
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        .background(SuzzmeTheme.intelligencePrimary, in: RoundedRectangle(cornerRadius: 8))
-                        .foregroundStyle(.white)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isSyncingWeb || webChatTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
+            } else {
+                Text("Choose which chats Suzzme can use for your Daily Summary.")
+                    .foregroundStyle(SuzzmeTheme.textSecondary)
             }
-            .padding(SuzzmeTheme.Spacing.large)
-            .frame(minWidth: 480, minHeight: 400)
+        }
+    }
+
+    private var searchControls: some View {
+        HStack(spacing: SuzzmeTheme.Spacing.xs) {
+            SourceChatSearch(search: $search)
+                .accessibilityIdentifier("suzzme-whatsapp-search")
+            Button("Refresh Chats", systemImage: "arrow.clockwise", action: refreshChats)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.bordered)
+                .help("Refresh WhatsApp chats")
+                .disabled(isBusy || environment.isPreparingBriefing)
+            Menu("Manage WhatsApp", systemImage: "ellipsis.circle") {
+                Button("Change WhatsApp Folder", action: chooseFolder)
+                Button("Open WhatsApp for Mac", action: openWhatsApp)
+                Button("Open Full Disk Access Settings", action: openFullDiskAccess)
+                Divider()
+                Button("Disconnect WhatsApp…", role: .destructive) { confirmsDisconnect = true }
+            }
+            .labelStyle(.iconOnly)
+            .help("Manage WhatsApp connection")
+            .disabled(isBusy)
+        }
+    }
+
+    @ViewBuilder private var chatList: some View {
+        if let error = environment.whatsAppError, !saveFailed {
+            errorMessage(error)
+            if environment.whatsAppChats.isEmpty {
+                Button("Reconnect WhatsApp Folder", action: chooseFolder)
+                    .disabled(isBusy)
+            }
+        }
+        SourceChatList(chats: environment.whatsAppChats.map {
+            .init(id: $0.id, name: $0.name, isGroup: $0.isGroup, count: $0.messageCount, lastMessage: $0.lastMessage)
+        }, query: search, selection: $selection, limit: selectionLimit)
+        .disabled(isBusy)
+        .accessibilityIdentifier("suzzme-whatsapp-chat-list")
+    }
+
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.xs) {
+            if saveFailed, let error = environment.whatsAppError {
+                errorMessage(error)
+            }
+            if environment.whatsAppError == nil, !unavailableSelection.isEmpty {
+                Button("Remove unavailable chats (\(unavailableSelection.count))") {
+                    selection.subtract(unavailableSelection)
+                }
+                .disabled(isBusy)
+            }
+            Divider()
+            HStack(spacing: SuzzmeTheme.Spacing.xs) {
+                Text("\(selection.count) of \(selectionLimit) selected")
+                    .font(.subheadline)
+                    .monospacedDigit()
+                    .foregroundStyle(SuzzmeTheme.textSecondary)
+                    .accessibilityIdentifier("suzzme-whatsapp-selection-status")
+                if isRefreshingChats {
+                    ProgressView().controlSize(.small).accessibilityLabel("Refreshing WhatsApp chats")
+                }
+                Spacer()
+                if let onDone {
+                    Button("Cancel", action: onDone)
+                        .keyboardShortcut(.cancelAction)
+                        .disabled(isBusy)
+                }
+                Button(isSaving ? "Saving…" : onDone == nil ? "Save Selected Chats" : "Done") {
+                    if hasSelectionChanges { saveSelection() }
+                    else { onDone?() }
+                }
+                .buttonStyle(SourceChatDoneStyle())
+                .keyboardShortcut(.defaultAction)
+                .disabled(isBusy || (onDone == nil && !hasSelectionChanges) || (hasSelectionChanges && !unavailableSelection.isEmpty))
+                .accessibilityIdentifier("suzzme-whatsapp-done")
+            }
+        }
+    }
+
+    private var folderSetup: some View {
+        VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.small) {
+            Text("Choose WhatsApp’s shared folder on this Mac. After WhatsApp syncs, refresh to find recent chats.")
+                .font(.subheadline)
+                .foregroundStyle(SuzzmeTheme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let error = environment.whatsAppError { errorMessage(error) }
+            Button("Connect WhatsApp Folder", action: chooseFolder)
+                .buttonStyle(.borderedProminent)
+                .suzzmeProminentContrast()
+                .disabled(isBusy)
+            Button("Open WhatsApp for Mac", action: openWhatsApp)
+            Button("Open Full Disk Access Settings", action: openFullDiskAccess)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func errorMessage(_ error: String) -> some View {
+        Label(error, systemImage: "exclamationmark.triangle")
+            .font(.caption)
+            .foregroundStyle(SuzzmeTheme.warning)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func refreshChats() {
+        isRefreshingChats = true
+        Task {
+            defer { isRefreshingChats = false }
+            await environment.loadWhatsAppChats()
+            if environment.whatsAppError == nil, !environment.selectedWhatsAppChats.isEmpty {
+                await environment.prepareProactiveBriefing(showActivity: true, refreshSources: [.whatsapp])
+            }
+        }
+    }
+
+    private func saveSelection() {
+        isSaving = true
+        let savedSelection = selection
+        Task {
+            let saved = await environment.setWhatsAppChats(savedSelection)
+            saveFailed = !saved
+            isSaving = false
+            guard saved else { return }
+            onDone?()
+            await environment.prepareProactiveBriefing(showActivity: !savedSelection.isEmpty, refreshSources: [.whatsapp])
+        }
+    }
+
+    private func updateFolder(_ operation: @escaping @MainActor () async -> Void) {
+        isRefreshingChats = true
+        Task {
+            defer { isRefreshingChats = false }
+            await operation()
+            selection = environment.selectedWhatsAppChats
+            saveFailed = false
         }
     }
 
@@ -330,10 +237,143 @@ struct WhatsAppLocalView: View {
         panel.begin { response in
             guard response == .OK, let folder = panel.url else { return }
             Task { @MainActor in
-                await environment.connectWhatsApp(folder: folder)
-                selection = environment.selectedWhatsAppChats
+                updateFolder { await environment.connectWhatsApp(folder: folder) }
             }
         }
+    }
+
+    private func openWhatsApp() {
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "net.whatsapp.WhatsApp") {
+            NSWorkspace.shared.openApplication(at: url, configuration: .init())
+        } else {
+            NSWorkspace.shared.open(URL(string: "https://www.whatsapp.com/download")!)
+        }
+    }
+
+    private func openFullDiskAccess() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+}
+
+struct SourceChatSearch: View {
+    @Binding var search: String
+    var body: some View {
+        HStack(spacing: SuzzmeTheme.Spacing.xs) {
+            Image(systemName: "magnifyingglass").foregroundStyle(SuzzmeTheme.textSecondary)
+            TextField("Search chats", text: $search).textFieldStyle(.plain)
+            if !search.isEmpty {
+                Button("Clear search", systemImage: "xmark.circle.fill") { search = "" }
+                    .labelStyle(.iconOnly).buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, SuzzmeTheme.Spacing.small)
+        .frame(minHeight: SuzzmeTheme.Layout.touchTarget)
+        .background(SuzzmeTheme.controlFill, in: RoundedRectangle(cornerRadius: SuzzmeTheme.Radius.control))
+    }
+}
+
+struct SourceChatList: View {
+    struct Chat: Identifiable {
+        let id: String
+        let name: String
+        let isGroup: Bool
+        let count: Int
+        let lastMessage: Date
+    }
+    let chats: [Chat]
+    let query: String
+    @Binding var selection: Set<String>
+    var limit: Int = .max
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let visible = chats.filter { term.isEmpty || $0.name.localizedStandardContains(term) }
+        VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.xs) {
+            HStack(spacing: SuzzmeTheme.Spacing.xs) {
+                selectButton("DM", chats: visible.filter { !$0.isGroup })
+                selectButton("group", chats: visible.filter(\.isGroup))
+                Button("Clear") { selection.removeAll() }.disabled(selection.isEmpty)
+            }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .controlSize(.small)
+            Divider()
+            ScrollView {
+                LazyVStack(spacing: SuzzmeTheme.Spacing.xxs) {
+                    if visible.isEmpty {
+                        Text(chats.isEmpty ? "No recent conversations found." : "No matching conversations.")
+                            .foregroundStyle(SuzzmeTheme.textSecondary)
+                            .padding(.vertical, SuzzmeTheme.Spacing.large)
+                    }
+                    ForEach(visible) { chat in
+                        row(chat, selected: selection.contains(chat.id))
+                    }
+                }
+                .padding(.vertical, SuzzmeTheme.Spacing.xxs)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+    }
+
+    private func selectButton(_ kind: String, chats: [Chat]) -> some View {
+        let remaining = max(0, limit - selection.count)
+        let available = chats.map(\.id).filter { !selection.contains($0) }
+        let title = available.count > remaining && remaining > 0
+            ? (remaining == 1 ? "First \(kind)" : "First \(remaining) \(kind)s")
+            : "All \(kind)s"
+        return Button(title) {
+            selection.formUnion(available.prefix(remaining))
+        }
+        .disabled(available.isEmpty || remaining == 0)
+    }
+
+    private func row(_ chat: Chat, selected: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: SuzzmeTheme.Radius.control, style: .continuous)
+        return Button {
+            if selected { selection.remove(chat.id) }
+            else if selection.count < limit { selection.insert(chat.id) }
+        } label: {
+            HStack(spacing: SuzzmeTheme.Spacing.small) {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3).foregroundStyle(selected ? SuzzmeTheme.controlAccent : SuzzmeTheme.textSecondary)
+                Image(systemName: chat.isGroup ? "person.3.fill" : "person.fill")
+                    .frame(width: SuzzmeTheme.Layout.symbolColumn)
+                    .foregroundStyle(SuzzmeTheme.textSecondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(chat.name).font(.subheadline.weight(.semibold)).lineLimit(2)
+                    Text("\(chat.isGroup ? "Group" : "DM") · \(chat.count) \(chat.count == 1 ? "message" : "messages") · \(chat.lastMessage.formatted(.relative(presentation: .named)))")
+                        .font(.caption).foregroundStyle(SuzzmeTheme.textSecondary)
+                }
+            }
+            .padding(.horizontal, SuzzmeTheme.Spacing.small)
+            .padding(.vertical, SuzzmeTheme.Spacing.xs)
+            .frame(maxWidth: .infinity, minHeight: SuzzmeTheme.Layout.touchTarget, alignment: .leading)
+            .background(selected ? SuzzmeTheme.controlAccent.opacity(0.12) : SuzzmeTheme.textPrimary.opacity(0.03), in: shape)
+            .overlay(shape.strokeBorder(selected ? SuzzmeTheme.controlAccent.opacity(0.65) :
+                (contrast == .increased ? SuzzmeTheme.textSecondary : SuzzmeTheme.separator)))
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .disabled(!selected && selection.count >= limit)
+        .accessibilityLabel(chat.name)
+        .accessibilityValue("\(chat.isGroup ? "Group" : "Direct message"), \(chat.count) messages")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+struct SourceChatDoneStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .foregroundStyle(SuzzmeTheme.backgroundPrimary)
+            .padding(.horizontal, SuzzmeTheme.Spacing.medium)
+            .frame(minWidth: 132, minHeight: SuzzmeTheme.Layout.touchTarget)
+            .background(SuzzmeTheme.textPrimary, in: RoundedRectangle(cornerRadius: SuzzmeTheme.Radius.control))
+            .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.5)
     }
 }
 #endif

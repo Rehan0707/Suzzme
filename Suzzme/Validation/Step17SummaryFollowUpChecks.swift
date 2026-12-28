@@ -64,6 +64,7 @@ private actor SummaryQuestionModel: SuzzmeIntelligenceService {
                     metadata[key] = iso.string(from: sourceDate(fixtureDate))
                 }
             }
+            metadata["effectiveAt"] = metadata["due"] ?? metadata["start"]
             return .init(sourceIdentifier: item.sourceIdentifier, content: item.content, timestamp: sourceNow,
                 intent: item.intent, metadata: metadata)
         }
@@ -82,17 +83,17 @@ private actor SummaryQuestionModel: SuzzmeIntelligenceService {
         let narration = snapshot.briefing?.narration ?? ""
         await session.remember(role: .assistant, text: narration)
         let memory = await session.snapshot()
-        expect(snapshot.briefing?.items.count == 5, "summary retains overdue work and four legitimate upcoming events")
-        expect(narration.contains(formatter.string(from: sourceDate(overdueDate)))
-               && future.allSatisfy { item in
-                   narration.contains(formatter.string(from: sourceDate(iso.date(from: item.metadata["start"]!)!)))
-               }, "summary keeps explicit overdue and upcoming source dates")
-        expect(memory.contextItems.count == 5 && memory.contextItems.allSatisfy {
-            $0.metadata["proactiveProjection"] == "true" && $0.metadata["effectiveAt"]?.isEmpty == false
-        }, "test consumes the actual Core summary-to-session projection")
+        expect(snapshot.briefing?.items.isEmpty == true, "default Core summary excludes old overdue work and future events")
+        expect(!narration.contains("Community observance") && !narration.contains("practice worksheet"), "spoken rolling summary excludes facts outside the last twelve hours")
+        expect(memory.contextItems.isEmpty, "excluded facts never enter the summary-to-session projection")
+        // Follow-up date grounding still applies when those facts were supplied
+        // by an explicit calendar question rather than the rolling summary.
+        let liveContext = [currentSource(overdue)] + future.map(currentSource)
+        await session.remember(role: .assistant, text: liveContext.map(\.content).joined(separator: ". "))
+        let liveTurns = await session.snapshot().turns
         let question = "Are those events today or later?"
-        let answer = try await router.route(text: question, context: memory.contextItems,
-            conversation: memory.turns, existingFingerprints: [], referenceDate: sourceNow, calendar: calendar)
+        let answer = try await router.route(text: question, context: liveContext,
+            conversation: liveTurns, existingFingerprints: [], referenceDate: sourceNow, calendar: calendar)
         expect(answer.route == .localContext && answer.extractedItems.isEmpty,
                "summary date clarification uses checked facts without model inference or extraction")
         expect(answer.text.contains("Overdue reminder: Submit the practice worksheet")
@@ -199,8 +200,8 @@ private actor SummaryQuestionModel: SuzzmeIntelligenceService {
         let callsAfterAdvice = (await model.evidence()).questions
         expect(advice.route == .onDeviceIntelligence && callsAfterAdvice == callsBeforeAdvice + 1,
                "a non-temporal yes/no question keeps the read-only question route")
-        _ = try await router.route(text: "How should I interpret that schedule?", context: memory.contextItems,
-            conversation: memory.turns, existingFingerprints: [], referenceDate: sourceNow, calendar: calendar)
+        _ = try await router.route(text: "How should I interpret that schedule?", context: liveContext,
+            conversation: liveTurns, existingFingerprints: [], referenceDate: sourceNow, calendar: calendar)
         let checkedFacts = (await model.evidence()).facts
         expect(checkedFacts.contains("intent: reminder") && checkedFacts.contains("intent: event")
                && checkedFacts.contains("effectiveAt: \(iso.string(from: sourceDate(overdueDate)))"),

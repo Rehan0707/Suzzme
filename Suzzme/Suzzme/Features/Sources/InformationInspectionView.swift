@@ -4,16 +4,17 @@ struct InformationSourceControls: View {
     @Environment(AppEnvironment.self) private var environment
     let source: InformationSourceID
     var canEnable = true
+    var inclusionTitle = "Include in Daily Summary"
     private var health: InformationHealth? { environment.informationHealth.first { $0.source == source } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: SuzzmeTheme.Spacing.small) {
-            Toggle("Include in Daily Summary", isOn: Binding(
+            Toggle(inclusionTitle, isOn: Binding(
                 get: { health?.enabled ?? false },
                 set: { enabled in Task { await environment.setInformationEnabled(source, enabled: enabled) } }
             ))
-            .accessibilityLabel("Include \(source.title) in Daily Summary")
-            .accessibilityHint("When enabled, Suzzme checks this authorized source during refresh and summary preparation. Turning it off stops new reads and hides its stored updates.")
+            .accessibilityLabel(InformationSourceID.dailySummarySources.contains(source) ? "Include \(source.title) in Daily Summary" : "Enable \(source.title) updates")
+            .accessibilityHint("Turning this on allows Suzzme to check this authorized source. Turning it off stops new reads and hides stored updates.")
             .disabled(!canEnable && health?.enabled != true)
 
             Label(health?.state.humanLabel ?? "Updates off", systemImage: health?.state.statusSymbol ?? "pause.circle")
@@ -42,7 +43,7 @@ struct InformationInspectionView: View {
     @State private var confirmsClear = false
 
     private var unavailableHealth: [InformationHealth] {
-        environment.informationHealth.filter { $0.enabled && !$0.state.isUsable }
+        environment.informationHealth.filter { InformationSourceID.dailySummarySources.contains($0.source) && $0.enabled && !$0.state.isUsable }
     }
 
     var body: some View {
@@ -120,11 +121,13 @@ struct InformationInspectionView: View {
         case .watchedWeb: "link"
         case .connectedApps: "app.connected.to.app.below.fill"
         case .localKnowledge: "books.vertical"
+        case .notes: "note.text"
+        case .granola: "sparkles.rectangle.stack"
         }
     }
 }
 
-private extension InformationHealthState {
+extension InformationHealthState {
     var humanLabel: String {
         switch self {
         case .disabled: "Updates off"

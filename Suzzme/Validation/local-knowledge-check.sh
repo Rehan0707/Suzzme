@@ -53,6 +53,7 @@ xcrun swiftc -swift-version 6 -parse-as-library -module-cache-path "$local_knowl
   Suzzme/Core/Proactive/ProactiveIntelligenceStore.swift \
   Suzzme/Core/Proactive/ProactiveIntelligenceEngine.swift \
   Suzzme/Core/Intelligence/SuzzmeCore.swift \
+  Suzzme/Core/Knowledge/MarkdownVaultParser.swift \
   Suzzme/Core/Knowledge/LocalKnowledgeEngine.swift \
   Suzzme/Core/Knowledge/LocalKnowledgeController.swift \
   Validation/LocalKnowledgeChecks.swift -o "$local_knowledge_check_output/LocalKnowledgeChecks"

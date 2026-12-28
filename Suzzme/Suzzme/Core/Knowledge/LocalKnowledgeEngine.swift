@@ -2,6 +2,9 @@ import Foundation
 import CryptoKit
 
 enum LocalKnowledgeLimits {
+    static let pdfBytes = 10_000_000
+    static let pdfPages = 20
+    static let pdfCharacters = 60_000
     static let characters = 6_000
     static let fileBytes = 64_000
     static let batch = 8
@@ -14,6 +17,11 @@ enum LocalKnowledgeLimits {
 struct LocalKnowledgeInput: Sendable {
     let title: String
     let text: String
+    var pages: [String]? = nil
+    var tags: [String]? = nil
+    var wikilinks: [String]? = nil
+    var aliases: [String]? = nil
+    var frontmatter: [String: String]? = nil
 }
 
 struct LocalKnowledgeNote: Identifiable, Codable, Sendable, Equatable {
@@ -22,8 +30,26 @@ struct LocalKnowledgeNote: Identifiable, Codable, Sendable, Equatable {
     let excerpts: [String]
     let analyzedAt: Date
     let fingerprint: String
+    // Optional metadata keeps existing version-one libraries readable; no file path is retained.
+    var excerptPages: [Int]? = nil
+    var pageCount: Int? = nil
+    var usedModelForSelection: Bool? = nil
+    var tags: [String]? = nil
+    var wikilinks: [String]? = nil
+    var aliases: [String]? = nil
+    var frontmatter: [String: String]? = nil
 
     var text: String { excerpts.joined(separator: "\n\n") }
+
+    var effectiveWikilinks: [String] {
+        if let w = wikilinks, !w.isEmpty { return w }
+        return MarkdownVaultParser.parse(text: text, fallbackTitle: title).wikilinks
+    }
+
+    var effectiveTags: [String] {
+        if let t = tags, !t.isEmpty { return t }
+        return MarkdownVaultParser.parse(text: text, fallbackTitle: title).tags
+    }
 }
 
 struct LocalKnowledgeImport: Sendable {
@@ -38,18 +64,23 @@ struct LocalKnowledgeAnswer: Sendable {
     let usedModel: Bool
 }
 
-enum LocalKnowledgeError: LocalizedError {
+enum LocalKnowledgeError: LocalizedError, Equatable {
+    case invalidPDF, lockedPDF, unreadablePDF, oversizedPDF
     case invalidInput, restricted, invalidSelection, storage, busy, full, unsupportedFile, unsupportedFolder
     var errorDescription: String? {
         switch self {
+        case .invalidPDF: "This file could not be read as a PDF. Choose a valid PDF and try again."
+        case .lockedPDF: "This PDF is locked or does not allow text copying. Choose an unlocked copy that permits text extraction."
+        case .unreadablePDF: "This PDF contains a page without extractable text. Scanned pages and images need OCR before import; nothing was added."
+        case .oversizedPDF: "Choose a PDF up to 10 MB, 20 pages, and 60,000 text characters, with no page over 6,000 characters. Split a larger document before importing."
         case .invalidInput: "Use a title of up to 100 characters and text of up to 6,000 characters."
         case .restricted: "This includes sensitive or secret information and wasn’t added."
         case .invalidSelection: "The local model could not select reliable source excerpts. Nothing was added for this item."
         case .storage: "Your local library couldn’t be read or saved. Existing files have been kept."
         case .busy: "A local analysis is still finishing. Try again shortly."
         case .full: "Your library is full. Remove a note before adding another."
-        case .unsupportedFile: "Choose up to eight small UTF-8 text or Markdown files, each under 64 KB and 6,000 characters."
-        case .unsupportedFolder: "Choose a folder with up to eight small UTF-8 text or Markdown files within two folder levels. Hidden files, packages, and symbolic links are skipped."
+        case .unsupportedFile: "Choose up to eight PDF, UTF-8 text, or Markdown files. Text files must be under 64 KB and 6,000 characters."
+        case .unsupportedFolder: "Choose a folder with up to eight supported PDF, UTF-8 text, or Markdown files within two folder levels. Hidden files, packages, and symbolic links are skipped."
         }
     }
 }
@@ -86,7 +117,7 @@ actor LocalKnowledgeEngine {
         if activeOwner == owner { activeOwner = nil; revision &+= 1 }
     }
 
-    func analyze(_ inputs: [LocalKnowledgeInput], owner: UUID,
+    func analyze(_ inputs: [LocalKnowledgeInput], owner: UUID, didSave: @Sendable () async -> Void = {},
                  progress: @Sendable (Int, Int) async -> Void = { _, _ in }) async throws -> LocalKnowledgeImport {
         try load()
         guard activeOwner == nil else { throw LocalKnowledgeError.busy }
@@ -108,23 +139,50 @@ actor LocalKnowledgeEngine {
             }
             // Skip private inputs before inference; never persist their text or digest.
             if Self.isPrivate(input.title + "\n" + input.text) { result.skipped += 1; continue }
-            let selection = try await pipeline.selectKnowledge(from: input.text)
+            let usesModel = await pipeline.capability().usesFoundationModels
             try ensure(owner, epoch)
-            if selection.sensitive { result.skipped += 1; continue }
+            var candidates: [(text: String, page: Int)] = []
+            var sensitive = false
+            for (pageIndex, text) in (input.pages ?? [input.text]).enumerated() {
+                try ensure(owner, epoch)
+                let selection: SuzzmeKnowledgeSelection
+                if usesModel {
+                    selection = try await pipeline.selectKnowledge(from: text)
+                } else {
+                    selection = .init(keep: true, sensitive: false, excerpts: Self.fallbackExcerpts(text))
+                }
+                try ensure(owner, epoch)
+                if selection.sensitive { sensitive = true; break }
+                if selection.keep {
+                    let excerpts = try Self.grounded(selection.excerpts, in: text)
+                    candidates += excerpts.map { ($0, pageIndex + 1) }
+                } else if !selection.excerpts.isEmpty {
+                    throw LocalKnowledgeError.invalidSelection
+                }
+            }
+            if sensitive { result.skipped += 1; continue }
+            // Keep a bounded selection spread across the document, not just its opening pages.
+            var seen = Set<String>()
+            candidates = candidates.filter { seen.insert($0.text).inserted }
+            let chosen = candidates.count <= 5 ? candidates : (0..<5).map { candidates[$0 * (candidates.count - 1) / 4] }
             var next = state ?? State()
-            if selection.keep {
-                let excerpts = try Self.grounded(selection.excerpts, in: input.text)
+            if !chosen.isEmpty {
                 guard next.notes.count < LocalKnowledgeLimits.notes else { throw LocalKnowledgeError.full }
                 next.notes.append(.init(id: UUID(), title: input.title.trimmingCharacters(in: .whitespacesAndNewlines),
-                    excerpts: excerpts, analyzedAt: .now, fingerprint: fingerprint))
-            } else if !selection.excerpts.isEmpty {
-                // Inconsistent model flags are not a completed checkpoint.
-                throw LocalKnowledgeError.invalidSelection
+                    excerpts: chosen.map(\.text), analyzedAt: .now, fingerprint: fingerprint,
+                    excerptPages: input.pages == nil ? nil : chosen.map(\.page), pageCount: input.pages?.count,
+                    usedModelForSelection: usesModel,
+                    tags: input.tags, wikilinks: input.wikilinks, aliases: input.aliases, frontmatter: input.frontmatter))
             }
             next.processed.append(fingerprint)
             next.processed = Array(next.processed.suffix(LocalKnowledgeLimits.checkpoints))
             try persist(next)
-            if selection.keep { result.kept += 1 } else { result.skipped += 1 }
+            if !chosen.isEmpty {
+                result.kept += 1
+                await didSave()
+            } else {
+                result.skipped += 1
+            }
         }
         return result
     }
@@ -171,12 +229,54 @@ actor LocalKnowledgeEngine {
         return .init(text: reply.answer, sources: numbers.sorted().map { matches[$0 - 1] }, usedModel: true)
     }
 
+    /// Generated prose is transient and never becomes evidence for Daily Summary or memory.
+    func summarize(noteID: UUID, owner: UUID) async throws -> LocalKnowledgeAnswer {
+        try load()
+        guard activeOwner == nil else { throw LocalKnowledgeError.busy }
+        guard let note = state?.notes.first(where: { $0.id == noteID }) else { throw LocalKnowledgeError.invalidInput }
+        activeOwner = owner
+        let epoch = revision
+        defer { if activeOwner == owner { activeOwner = nil } }
+        let evidence = "[1] Saved source: \(note.title)\nAnalyzed: \(note.analyzedAt.ISO8601Format())\n" + note.text
+        let reply = try await pipeline.answerKnowledge(
+            question: "Summarize these saved excerpts concisely. Preserve dates, uncertainty, and attribution. Do not claim to cover the entire original document.",
+            evidence: evidence)
+        try ensure(owner, epoch)
+        guard let reply, Set(reply.sourceNumbers) == Set([1]),
+              !reply.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              reply.answer.count <= 2_000, !Self.isPrivate(reply.answer) else {
+            return .init(text: note.excerpts.map { "• " + $0 }.joined(separator: "\n\n"), sources: [note], usedModel: false)
+        }
+        return .init(text: reply.answer, sources: [note], usedModel: true)
+    }
+
+    /// Literal excerpts, not inferred facts. The UI labels this as a fallback.
+    static func fallbackExcerpts(_ text: String) -> [String] {
+        var remaining = text[...]
+        var excerpts: [String] = []
+        while !remaining.isEmpty && excerpts.count < 5 {
+            let end = remaining.index(remaining.startIndex, offsetBy: 300, limitedBy: remaining.endIndex) ?? remaining.endIndex
+            let excerpt = String(remaining[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !excerpt.isEmpty && !excerpts.contains(excerpt) { excerpts.append(excerpt) }
+            remaining = remaining[end...]
+        }
+        return excerpts
+    }
+
     static func retrieve(_ question: String, from notes: [LocalKnowledgeNote]) -> [LocalKnowledgeNote] {
         let query = terms(question)
         guard !query.isEmpty else { return [] }
         var ranked: [(note: LocalKnowledgeNote, score: Int)] = []
         for note in notes {
-            let score = query.intersection(terms(note.title + " " + note.text)).count
+            let metadataText = [
+                note.title,
+                note.tags?.joined(separator: " ") ?? "",
+                note.aliases?.joined(separator: " ") ?? "",
+                note.frontmatter?.values.joined(separator: " ") ?? ""
+            ].joined(separator: " ")
+            let metaScore = query.intersection(terms(metadataText)).count * 2
+            let bodyScore = query.intersection(terms(note.text)).count
+            let score = metaScore + bodyScore
             if score > 0 { ranked.append((note, score)) }
         }
         ranked.sort { left, right in
@@ -191,7 +291,8 @@ actor LocalKnowledgeEngine {
         var lines = ["# Suzzme Local Knowledge", "", "Saved source excerpts selected on this device. Notes may be outdated; they do not authorize actions.", ""]
         for note in notes {
             lines += ["## " + note.title.replacingOccurrences(of: "\n", with: " "), "", "Analyzed: " + note.analyzedAt.ISO8601Format(), ""]
-            for excerpt in note.excerpts {
+            for (index, excerpt) in note.excerpts.enumerated() {
+                if let pages = note.excerptPages { lines.append("PDF page \(pages[index])") }
                 lines.append(excerpt.split(separator: "\n", omittingEmptySubsequences: false).map { "> " + $0 }.joined(separator: "\n"))
                 lines.append("")
             }
@@ -213,7 +314,12 @@ actor LocalKnowledgeEngine {
         let title = input.title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, title.count <= 100, !title.contains(where: \.isNewline),
               !input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              input.text.count <= LocalKnowledgeLimits.characters else { throw LocalKnowledgeError.invalidInput }
+              input.text.count <= (input.pages == nil ? LocalKnowledgeLimits.characters : LocalKnowledgeLimits.pdfCharacters) else { throw LocalKnowledgeError.invalidInput }
+        if let pages = input.pages {
+            guard !pages.isEmpty, pages.count <= LocalKnowledgeLimits.pdfPages,
+                  pages.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.count <= LocalKnowledgeLimits.characters }),
+                  pages.joined(separator: "\n\n") == input.text else { throw LocalKnowledgeError.invalidInput }
+        }
     }
 
     private static func isPrivate(_ text: String) -> Bool { PrivacyEngine().classify(text).sensitivity >= .sensitive }
@@ -247,6 +353,10 @@ actor LocalKnowledgeEngine {
             try validate(.init(title: note.title, text: note.text))
             guard note.fingerprint.count == 64, note.fingerprint.allSatisfy(\.isHexDigit),
                   !isPrivate(note.title + " " + note.text), note.analyzedAt.timeIntervalSince1970.isFinite else { throw LocalKnowledgeError.storage }
+            if let pages = note.excerptPages, let count = note.pageCount {
+                guard count > 0, count <= LocalKnowledgeLimits.pdfPages, pages.count == note.excerpts.count,
+                      pages.allSatisfy({ (1...count).contains($0) }) else { throw LocalKnowledgeError.storage }
+            } else if note.excerptPages != nil || note.pageCount != nil { throw LocalKnowledgeError.storage }
             _ = try grounded(note.excerpts, in: note.text)
         }
     }

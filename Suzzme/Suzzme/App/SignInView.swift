@@ -36,14 +36,7 @@ struct SignInView: View {
             entry(desktop: false, minimumHeight: geometry.size.height)
             #endif
         }
-        .background {
-            ZStack {
-                SuzzmeTheme.backgroundPrimary
-                RadialGradient(colors: [SuzzmeTheme.intelligenceSurface.opacity(0.8), .clear],
-                               center: .top, startRadius: 16, endRadius: 620)
-                    .ignoresSafeArea()
-            }
-        }
+        .background { SuzzmePresenceBackdrop(active: true, palette: mascotColor) }
         .tint(SuzzmeTheme.accent)
         .animation(SuzzmeTheme.Motion.transition(reduceMotion: reduceMotion), value: mascotColorRaw)
         .sheet(item: $information) { SignInInformationSheet(information: $0) }
@@ -67,7 +60,7 @@ struct SignInView: View {
                     .accessibilityHidden(true)
                 VStack(spacing: SuzzmeTheme.Spacing.medium) {
                     Text("A little space,\njust for you.")
-                        .font(.title2.weight(.medium))
+                        .font(SuzzmeTheme.Typography.display)
                         .multilineTextAlignment(.center)
                     Text("Talk things through. Find your focus.\nYour companion, your color.")
                         .font(.subheadline).foregroundStyle(SuzzmeTheme.textSecondary)
@@ -82,7 +75,8 @@ struct SignInView: View {
                 .frame(maxWidth: .infinity)
                 .padding(SuzzmeTheme.Spacing.extraLarge)
         }
-        .background(SuzzmeTheme.intelligenceSurface.opacity(0.38))
+        .background(SuzzmeTheme.sidebar.opacity(0.42))
+        .overlay(alignment: .trailing) { Divider() }
     }
 
     private func entry(desktop: Bool, minimumHeight: CGFloat) -> some View {
@@ -113,15 +107,19 @@ struct SignInView: View {
                     .frame(maxWidth: .infinity)
                     VStack(spacing: SuzzmeTheme.Spacing.small) {
                         #if os(iOS)
-                        if AppleAccountSignIn.isAvailableInCurrentBuild {
                         SignInWithAppleButton(.continue,
                             onRequest: prepareAppleRequest,
                             onCompletion: finishAppleRequest)
                             .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
                             .frame(height: 56)
                             .clipShape(Capsule())
-                            .disabled(isSigningIn)
+                            .disabled(isSigningIn || !AppleAccountSignIn.isAvailableInCurrentBuild)
                             .accessibilityIdentifier("suzzme-sign-in-apple")
+                    if !AppleAccountSignIn.isAvailableInCurrentBuild {
+                                Text("Apple sign-in is coming soon.")
+                                .font(.caption)
+                                .foregroundStyle(SuzzmeTheme.textSecondary)
+                                .multilineTextAlignment(.center)
                         }
                         #endif
                         Button { Task { await signInWithGoogle() } } label: {
@@ -139,10 +137,11 @@ struct SignInView: View {
                         .accessibilityHint("Signs in to your Suzzme account with Google")
                         #if os(macOS)
                         if !GoogleAccountSignIn.isAvailableInCurrentBuild {
-                            Text("Google sign-in requires an Apple-signed build. You can still explore Suzzme with Skip.")
+                            Text("Google sign-in requires an Apple-signed Suzzme build.")
                                 .font(.caption)
                                 .foregroundStyle(SuzzmeTheme.textSecondary)
                                 .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         #endif
                         Button { showsEmailSignIn = true } label: {
@@ -152,7 +151,6 @@ struct SignInView: View {
                         .modifier(OutlinedSignInChoice())
                         .disabled(isSigningIn)
                         .accessibilityIdentifier("suzzme-sign-in-email")
-                        #if os(macOS)
                         Button(action: onGuestContinue) {
                             Text("Skip")
                                 .frame(maxWidth: .infinity, minHeight: SuzzmeTheme.Layout.touchTarget)
@@ -162,7 +160,6 @@ struct SignInView: View {
                         .disabled(isSigningIn)
                         .accessibilityIdentifier("suzzme-continue-local")
                         .accessibilityHint("Continue with local features without a shared Mac summary")
-                        #endif
                         if isSigningIn { ProgressView("Signing in…") }
                         if let signInError {
                             Text(signInError)
@@ -175,10 +172,8 @@ struct SignInView: View {
                     VStack(spacing: SuzzmeTheme.Spacing.xxs) {
                         Text("Use the same account and sign-in method on Mac and iPhone. Google source access is chosen separately.")
                             .font(.caption).foregroundStyle(SuzzmeTheme.textSecondary)
-                        #if os(macOS)
                         Text("Skip uses this device only.")
                             .font(.caption).foregroundStyle(SuzzmeTheme.textSecondary)
-                        #endif
                         Text("Suzzme uses AI. Read about your account and privacy.")
                             .font(.caption).foregroundStyle(SuzzmeTheme.textSecondary)
                         HStack(spacing: SuzzmeTheme.Spacing.xxs) {
@@ -213,7 +208,6 @@ struct SignInView: View {
             .frame(minHeight: max(0, minimumHeight))
         }
         .scrollBounceBehavior(.basedOnSize)
-        .background(SuzzmeTheme.backgroundPrimary)
     }
 
     @MainActor
@@ -232,6 +226,7 @@ struct SignInView: View {
 
     #if os(iOS)
     @MainActor private func prepareAppleRequest(_ request: ASAuthorizationAppleIDRequest) {
+        signInError = nil
         do {
             let nonce = try AppleAccountSignIn.nonce()
             appleNonce = nonce
@@ -246,7 +241,8 @@ struct SignInView: View {
     @MainActor private func finishAppleRequest(_ result: Result<ASAuthorization, Error>) {
         switch result {
         case .failure(let error):
-            if (error as NSError).code != ASAuthorizationError.canceled.rawValue {
+            appleNonce = nil
+            if (error as? ASAuthorizationError)?.code != .canceled {
                 signInError = AccountSignInMessage.forError(error)
             }
         case .success(let authorization):
@@ -279,8 +275,10 @@ private struct OutlinedSignInChoice: ViewModifier {
             .foregroundStyle(SuzzmeTheme.textPrimary)
             .buttonStyle(.plain)
             .background(SuzzmeTheme.surfaceElevated, in: Capsule())
-            .overlay(Capsule().strokeBorder(SuzzmeTheme.textSecondary.opacity(0.3),
-                lineWidth: SuzzmeTheme.hairline))
+            .overlay {
+                Capsule().strokeBorder(SuzzmeTheme.textSecondary.opacity(0.3),
+                    lineWidth: SuzzmeTheme.hairline)
+            }
             .contentShape(Capsule())
     }
 }

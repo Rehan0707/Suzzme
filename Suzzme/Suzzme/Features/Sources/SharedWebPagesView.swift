@@ -23,7 +23,7 @@ struct SharedWebPagesView: View {
         .confirmationDialog("Clear shared URLs?", isPresented: $confirmsClear, titleVisibility: .visible) {
             Button("Clear shared URLs", role: .destructive) { perform { try SharedWebInbox().clear() } }
         } message: { Text("Only this temporary URL queue is cleared. Source pages, connected accounts, conversations and Personal Memory are kept.") }
-        .sheet(item: $askPage) { page in
+        .suzzmeConversationPresentation(item: $askPage) { page in
             AskSuzzmeView(initialText: "Explain this source: \(page.address)", focusInput: true, submitOnAppear: false)
         }
         .sheet(item: $sharedSource) { source in
