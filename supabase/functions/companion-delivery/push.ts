@@ -1,6 +1,6 @@
 /** Only public status crosses APNs. Narration is fetched by the authenticated app. */
 export type Job = { id: number; firebase_uid: string; installation_id: string; event_key: string;
-  kind: "routine" | "urgent" | "end"; generated_at: string; expires_at: string; attempts: number; lease_id: string };
+  kind: "routine" | "urgent" | "prepared" | "end"; generated_at: string; expires_at: string; attempts: number; lease_id: string };
 export type Device = { installation_id: string; firebase_uid: string; device_token: string | null;
   start_token: string | null; activity_token: string | null; activity_id: string | null;
   environment: "sandbox" | "production"; routine_enabled: boolean; urgent_enabled: boolean };
@@ -11,6 +11,15 @@ export function makePush(job: Job, device: Device, bundle: string, now = Date.no
   if (device.firebase_uid !== job.firebase_uid || device.installation_id !== job.installation_id ||
     Date.parse(job.expires_at) <= now || !Number.isFinite(Date.parse(job.generated_at))) return null;
   if (job.kind === "routine" && !device.routine_enabled || job.kind === "urgent" && !device.urgent_enabled) return null;
+  if (job.kind === "prepared") {
+    if (!device.urgent_enabled || !device.device_token) return null;
+    return { token: device.device_token, tokenColumn: "device_token", topic: bundle, pushType: "alert",
+      collapseID: "suzzme-prepared-review", body: {
+        aps: { alert: { title: "Suzzme", body: "A review from your Mac is ready in Today." },
+          sound: "default", "content-available": 1, "interruption-level": "active", "thread-id": "suzzme-prepared" },
+        "suzzme.destination": "prepared-review"
+      } };
+  }
   const timestamp = Math.floor(now / 1000);
   const urgent = job.kind === "urgent";
   const state = { phase: urgent ? "urgentReady" : "summaryReady", appearance: "blue", motionEnabled: false };

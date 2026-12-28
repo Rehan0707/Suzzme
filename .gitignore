@@ -51,3 +51,6 @@ Suzzme/ConnectorServer/.env*
 
 # Root archive bundles
 /*.zip
+
+# Supabase CLI local state
+supabase/.temp/

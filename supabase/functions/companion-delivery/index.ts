@@ -10,7 +10,7 @@ Deno.serve(async (request: Request) => {
   const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   const team = Deno.env.get("APNS_TEAM_ID"), keyID = Deno.env.get("APNS_KEY_ID"), pem = Deno.env.get("APNS_PRIVATE_KEY");
   const bundle = Deno.env.get("APNS_BUNDLE_ID");
-  if (!project || !serviceKey || !team || !keyID || !pem || !bundle) return new Response("Push delivery is not configured", { status: 503 });
+  if (!project || !serviceKey) return new Response("Companion database is not configured", { status: 503 });
   const headers = { apikey: serviceKey, Authorization: `Bearer ${serviceKey}`, "Content-Type": "application/json" };
   const db = async (path: string, method = "GET", body?: object) => {
     const response = await fetch(`${project}/rest/v1/${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined,
@@ -20,6 +20,10 @@ Deno.serve(async (request: Request) => {
     return text ? JSON.parse(text) : null;
   };
   try {
+    const prepared = await db("rpc/prepare_due_cloud_summaries", "POST", {});
+    if (!team || !keyID || !pem || !bundle) {
+      return Response.json({ prepared, error: "Push delivery is not configured" }, { status: 503 });
+    }
     const jwt = await providerJWT(team, keyID, pem);
     const jobs: Job[] = await db("rpc/claim_companion_deliveries", "POST", {});
     let accepted = 0;
@@ -33,8 +37,10 @@ Deno.serve(async (request: Request) => {
         const devices: Device[] = await db(`companion_devices?installation_id=eq.${encodeURIComponent(job.installation_id)}&firebase_uid=eq.${encodeURIComponent(job.firebase_uid)}&limit=1`);
         const device = devices[0];
         // Re-check sharing after claiming: deletion must cancel pending publication.
-        const summaries = job.kind === "end" ? [true] : await db(`companion_summaries?firebase_uid=eq.${encodeURIComponent(job.firebase_uid)}&select=firebase_uid&limit=1`);
-        const push = device && summaries.length ? makePush(job, device, bundle) : null;
+        const canDeliver = job.kind === "prepared"
+          ? await db("rpc/companion_prepared_delivery_current", "POST", { p_id: job.id, p_lease: job.lease_id }) === true
+          : job.kind === "end" || (await db(`companion_summaries?firebase_uid=eq.${encodeURIComponent(job.firebase_uid)}&select=firebase_uid&limit=1`)).length > 0;
+        const push = device && canDeliver ? makePush(job, device, bundle) : null;
         if (!push) { await finish("failed", "UnavailableOrExpired"); return; }
         const host = device.environment === "sandbox" ? "api.sandbox.push.apple.com" : "api.push.apple.com";
         const response = await fetch(`https://${host}/3/device/${push.token}`, { method: "POST", headers: {
@@ -56,6 +62,6 @@ Deno.serve(async (request: Request) => {
         await finish(job.attempts < 6 ? "pending" : "failed", "TemporaryDeliveryFailure", retryDelay(job.attempts));
       }
     }));
-    return Response.json({ claimed: jobs.length, accepted });
+    return Response.json({ prepared, claimed: jobs.length, accepted });
   } catch { return new Response("Delivery temporarily unavailable", { status: 503 }); }
 });
