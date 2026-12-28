@@ -1,38 +1,35 @@
 <!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#082c3b"><meta name="description" content="Suzzme brings your calendar, tasks, and chosen updates together for a thoughtful Daily Summary and a clearer plan on Mac and iPhone."><title>Suzzme — Your day, in clearer focus.</title><link rel="icon" type="image/png" sizes="32x32" href="assets/suzzme-app-icon-32.png?v=20261105-6"><link rel="icon" type="image/png" sizes="64x64" href="assets/suzzme-app-icon-64.png?v=20261105-6"><link rel="icon" type="image/png" sizes="180x180" href="assets/suzzme-app-icon.png?v=20261105-6"><link rel="shortcut icon" href="assets/suzzme-app-icon-32.png?v=20261105-6"><link rel="apple-touch-icon" sizes="180x180" href="assets/suzzme-app-icon.png?v=20261105-6"><link rel="apple-touch-icon-precomposed" sizes="180x180" href="assets/suzzme-app-icon.png?v=20261105-6"><link rel="stylesheet" href="style.css?v=20261105-6"><link rel="stylesheet" href="reference.css?v=20261105-6"><script src="app.js?v=20261105-6" defer></script></head>
-<body>
+<html lang="en" class="homepage">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#082c3b"><meta name="description" content="Suzzme brings your calendar, tasks, and chosen updates together for a thoughtful Daily Summary and a clearer plan on Mac and iPhone."><title>Suzzme — Daily summaries for Mac and iPhone</title>
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Suzzme">
+<meta property="og:title" content="Suzzme — Less on your mind. More room for your day.">
+<meta property="og:description" content="Bring your calendar, reminders, and chosen updates together in a Daily Summary. Preview Suzzme for Mac and iPhone.">
+<meta name="twitter:card" content="summary"><link rel="icon" type="image/png" sizes="32x32" href="assets/suzzme-app-icon-32.png?v=20261105-6"><link rel="icon" type="image/png" sizes="64x64" href="assets/suzzme-app-icon-64.png?v=20261105-6"><link rel="icon" type="image/png" sizes="180x180" href="assets/suzzme-app-icon.png?v=20261105-6"><link rel="shortcut icon" href="assets/suzzme-app-icon-32.png?v=20261105-6"><link rel="apple-touch-icon" sizes="180x180" href="assets/suzzme-app-icon.png?v=20261105-6"><link rel="apple-touch-icon-precomposed" sizes="180x180" href="assets/suzzme-app-icon.png?v=20261105-6"><link rel="stylesheet" href="style.css?v=20261105-6"><link rel="stylesheet" href="reference.css?v=20261125-1"><script src="app.js?v=20261125-1" defer></script></head>
+<body class="single-screen">
 <a class="skip" href="#main">Skip to content</a>
 <main id="main">
   <!-- Reference Hero Viewport Frame -->
   <div class="reference-stage"><div class="feature-frame">
     <header class="header">
       <nav aria-label="Main navigation">
-        <button class="nav-text-btn" id="nav-how">How it works</button>
         <button class="nav-text-btn" id="nav-mac">Mac</button>
         <button class="nav-text-btn" id="nav-presence">iPhone</button>
+        <button class="nav-text-btn" type="button" data-panel="availability" aria-haspopup="dialog">Availability</button>
       </nav>
       <a class="brand" href="#" aria-label="Suzzme home">
-        <img src="assets/mascots/blue.png" alt=""><span>suzzme<span class="brand-dot">.</span></span>
+        <img src="assets/mascots/blue.webp" alt=""><span>suzzme<span class="brand-dot">.</span></span>
       </a>
-      <button class="nav-cta" id="nav-demo">Explore the demo <span aria-hidden="true">↗</span></button>
     </header>
 
     <section class="hero">
       <div class="hero-copy">
         <div class="eyebrow">Your thoughtful day companion</div>
         <h1>Less on your mind.<br><span class="serif">More room for your day.</span></h1>
-        <p>Suzzme brings your calendar, reminders, and chosen updates into one thoughtful Daily Summary, with a plan that leaves room for what matters.</p>
+        <p>See what’s on your calendar, what’s due, and what needs a reply. Suzzme turns the updates you choose to share into a short summary and a suggested plan.</p>
         <div class="hero-actions">
-          <button class="button dark" id="hero-demo-btn">Try the demo</button>
-          <button class="text-button" id="hero-play">How it works <span class="play-icon" aria-hidden="true">▶</span></button>
-        </div>
-        <div class="mascot-options" aria-label="Suzzme mascot appearance">
-          <span>A little character.</span>
-          <button data-mascot="blue" aria-label="Blue Suzzme" aria-pressed="true"><i></i></button>
-          <button data-mascot="peach" aria-label="Peach Suzzme" aria-pressed="false"><i></i></button>
-          <button data-mascot="rust" aria-label="Rust Suzzme" aria-pressed="false"><i></i></button>
-          <button id="hero-motion" aria-pressed="false">Pause motion</button>
+          <button class="button dark" type="button" data-panel="sample-day" aria-haspopup="dialog">See a sample day</button>
+          <a class="film-link" href="assets/film/suzzme-launch-45s.mp4?v=2"><span aria-hidden="true">▷</span> Watch the film · 45s</a>
         </div>
       </div>
 
@@ -44,10 +41,12 @@
             <g class="letter-cord"><line class="cord-line" x1="0" y1="0" x2="0" y2="255"/><text x="0" y="0">S</text><text x="0" y="13">U</text><text x="0" y="26">Z</text><text x="0" y="39">Z</text><text x="0" y="52">M</text><text x="0" y="65">E</text><text x="0" y="78">Y</text><text x="0" y="91">O</text><text x="0" y="104">U</text><text x="0" y="117">R</text><text x="0" y="130">D</text><text x="0" y="143">A</text><text x="0" y="156">Y</text><text x="0" y="169">C</text><text x="0" y="182">A</text><text x="0" y="195">L</text><text x="0" y="208">E</text><text x="0" y="221">N</text><text x="0" y="234">D</text><text x="0" y="247">A</text><circle class="cord-knot" cx="0" cy="255" r="3.5"/></g>
             <g class="letter-cord"><line class="cord-line" x1="0" y1="0" x2="0" y2="424"/><text x="0" y="0">S</text><text x="0" y="13">U</text><text x="0" y="26">Z</text><text x="0" y="39">Z</text><text x="0" y="52">M</text><text x="0" y="65">E</text><text x="0" y="78">Y</text><text x="0" y="91">O</text><text x="0" y="104">U</text><text x="0" y="117">R</text><text x="0" y="130">D</text><text x="0" y="143">A</text><text x="0" y="156">Y</text><text x="0" y="169">C</text><text x="0" y="182">A</text><text x="0" y="195">L</text><text x="0" y="208">E</text><text x="0" y="221">N</text><text x="0" y="234">D</text><text x="0" y="247">A</text><text x="0" y="260">R</text><text x="0" y="273">R</text><text x="0" y="286">E</text><text x="0" y="299">M</text><text x="0" y="312">I</text><text x="0" y="325">N</text><text x="0" y="338">D</text><text x="0" y="351">E</text><text x="0" y="364">R</text><text x="0" y="377">S</text><text x="0" y="390">N</text><text x="0" y="403">O</text><text x="0" y="416">T</text><circle class="cord-knot" cx="0" cy="424" r="3.5"/></g>
           </g>
-          <g class="hand-rig"><image href="assets/hero-hand-wide.png" x="920" y="35" width="1872" height="381" preserveAspectRatio="none"/></g>
-          <g class="mascot-rig"><image class="mascot-art" href="assets/mascots/blue.png" x="920" y="455" width="400" height="400"/></g>
+          <g class="hand-rig"><image href="assets/hero-hand-wide.webp" x="920" y="35" width="1872" height="381" preserveAspectRatio="none"/></g>
+          <g class="mascot-rig"><image class="mascot-art" href="assets/mascots/blue.webp" x="920" y="455" width="400" height="400"/></g>
         </svg>
       </div>
+
+      <button class="hero-motion" id="hero-motion">Pause motion</button>
 
       <div class="hero-foot">
         <div id="foot-mac" role="button" tabindex="0" aria-label="Open Mac companion preview"><strong>Mac</strong><span>Prepares your Daily Summary</span></div>
@@ -67,17 +66,91 @@
   </div></div>
 </main>
 
+<dialog class="landing-panel" id="sample-day" aria-labelledby="sample-day-title">
+  <form method="dialog" class="landing-panel-bar"><button type="submit" aria-label="Close sample day" autofocus>Close</button></form>
+  <section class="sample-day">
+    <div class="sample-day-intro">
+      <h2 id="sample-day-title">A sample Daily Summary</h2>
+      <p>See how Suzzme brings a meeting, a reminder, and an email into one plan.</p>
+      <button class="sample-demo-button" type="button" data-preview="mac">Explore the full demo <span aria-hidden="true">↗</span></button>
+    </div>
+    <ol class="sample-day-agenda">
+      <li><img src="assets/apps/reminders.png" alt=""><span>Before the meeting</span><strong>Review launch designs</strong></li>
+      <li><img src="assets/apps/calendar.png" alt=""><time datetime="10:30">10:30 AM</time><strong>Design catch-up</strong></li>
+      <li><img src="assets/apps/mail.png" alt=""><span>This afternoon</span><strong>Send Sarah the sign-off</strong></li>
+    </ol>
+  </section>
+
+</dialog>
+
+<dialog class="landing-panel" id="availability" aria-labelledby="availability-title">
+  <form method="dialog" class="landing-panel-bar"><button type="submit" aria-label="Close availability" autofocus>Close</button></form>
+  <section class="launch-section">
+    <h2 id="availability-title">Availability</h2>
+    <p>Explore Suzzme in the browser while public distribution is being prepared.</p>
+    <div class="platforms-list">
+      <article>
+        <h3>Mac</h3>
+        <p>macOS 14 or later. Suzzme prepares your Daily Summary using the sources you choose.</p>
+        <button class="sample-demo-button" type="button" data-preview="mac">Preview the Mac app</button>
+      </article>
+      <article>
+        <h3>iPhone</h3>
+        <p>iOS 17 or later. The companion shows summaries prepared on your Mac.</p>
+        <button class="sample-demo-button" type="button" data-preview="iphone">Preview the iPhone companion</button>
+      </article>
+    </div>
+    <a class="sample-demo-button" href="https://github.com/Rehan0707/Suzzme/releases">Check release updates <span aria-hidden="true">↗</span></a>
+  </section>
+
+  <section class="launch-section" id="faq" aria-labelledby="faq-title">
+    <h2 id="faq-title">Frequently asked questions</h2>
+    <details>
+      <summary>Can I try Suzzme today?</summary>
+      <p>The browser demo is available now. It shows a sample day and the companion’s Live Activity using example data.</p>
+    </details>
+    <details>
+      <summary>Do I need to connect my email?</summary>
+      <p>No. Source access is optional. Suzzme uses the sources you choose to connect and the permissions you grant.</p>
+    </details>
+    <details>
+      <summary>What does the iPhone companion show?</summary>
+      <p>It shows the summary prepared on your Mac when both apps use the same account. The Lock Screen and supported Dynamic Island views can show updates while a Live Activity is active.</p>
+    </details>
+    <details>
+      <summary>Does Suzzme change my calendar or reminders?</summary>
+      <p>A Daily Summary and suggested plan are for review. Calendar and Reminders changes in the Mac app require your confirmation.</p>
+    </details>
+  </section>
+
+<footer class="launch-footer">
+  <span class="launch-wordmark">Suzzme</span>
+  <nav aria-label="Footer">
+    <a href="privacy.html">Privacy</a>
+    <a href="support.html">Support</a>
+    <a href="https://github.com/Rehan0707/Suzzme">GitHub</a>
+  </nav>
+</footer>
+</dialog>
+
 <!-- HOW IT WORKS MODAL SHEET (In-Viewport, Zero Page Scroll) -->
 <div class="how-modal-backdrop" id="how-it-works-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" aria-hidden="true">
   <div class="how-modal-window">
     <div class="how-modal-topbar">
       <div class="how-modal-brand">
-        <img src="assets/mascots/blue.png" alt="">
+        <img src="assets/mascots/blue.webp" alt="">
         <span>suzzme.</span>
         <span class="how-modal-title" id="modal-title">How it works</span>
       </div>
 
-      <button class="how-modal-close" id="close-how-modal" aria-label="Close how it works preview">✕</button>
+      <div class="mascot-options" role="group" aria-label="Suzzme mascot appearance">
+        <span>Mascot color</span>
+        <button type="button" data-mascot="blue" aria-label="Blue Suzzme" aria-pressed="true"><i></i></button>
+        <button type="button" data-mascot="peach" aria-label="Peach Suzzme" aria-pressed="false"><i></i></button>
+        <button type="button" data-mascot="rust" aria-label="Rust Suzzme" aria-pressed="false"><i></i></button>
+      </div>
+
+      <button class="how-modal-close" id="close-how-modal" type="button" aria-label="Close how it works preview">✕</button>
     </div>
 
     <div class="how-modal-body">
@@ -125,7 +198,7 @@
                     <span>Wed 4 Nov &nbsp; 9:41</span>
                   </div>
                   <div class="mac-notch">
-                    <img src="assets/mascots/blue.png" alt="">
+                    <img src="assets/mascots/blue.webp" alt="">
                     <span class="notch-status">A little clarity</span>
                     <span class="notch-wave"><i></i><i></i><i></i></span>
                   </div>
@@ -141,7 +214,7 @@
                       <div class="mac-app-layout">
                         <aside class="mac-sidebar">
                           <div class="sidebar-brand">
-                            <img src="assets/mascots/blue.png" alt="">
+                            <img src="assets/mascots/blue.webp" alt="">
                             <strong>Suzzme</strong>
                           </div>
                           <span>Your day</span>
@@ -152,7 +225,7 @@
                         </aside>
                         <div class="window-body">
                           <div class="app-greeting">
-                            <img src="assets/mascots/blue.png" alt="">
+                            <img src="assets/mascots/blue.webp" alt="">
                             <div>
                               <span>TUESDAY, NOVEMBER 3</span>
                               <h3>Good morning, Rehan.</h3>
@@ -175,7 +248,7 @@
                   </div>
 
                   <!-- Actual macOS App Screenshot -->
-                  <img class="mac-actual" src="assets/previews/home-summarize-day-composer-mac.png" alt="Actual Suzzme Mac app showing Home, Daily Summary, sources, and the day composer" hidden>
+                  <img class="mac-actual" loading="lazy" decoding="async" src="assets/previews/home-summarize-day-composer-mac.png" alt="Actual Suzzme Mac app showing Home, Daily Summary, sources, and the day composer" hidden>
 
                   <!-- Dock -->
                   <div class="mac-dock" aria-hidden="true">
@@ -200,7 +273,7 @@
           <div class="presence-copy">
             <div class="eyebrow">GLANCEABLE INTELLIGENCE</div>
             <h3>There when you need it.<br><span class="serif">Quiet when you don’t.</span></h3>
-            <p>A small hello in your Dynamic Island. A thoughtful update on your Lock Screen. Your companion keeps your daily summary and morning plan close without draining battery or demanding attention.</p>
+            <p>See when your summary is ready from your Lock Screen or Dynamic Island.</p>
             
             <div class="presence-controls" aria-label="Companion preview states">
               <button data-state="0" aria-pressed="true"><span>◌</span> Gathering</button>
@@ -211,7 +284,7 @@
 
             <div class="presence-actions">
               <button class="replay" id="play-presence">▶ &nbsp; Play companion sequence</button>
-              <p class="small-note">Explore the companion moments above. Built for iOS 17 &amp; 18 Lock Screen widgets and Dynamic Island Live Activities.</p>
+              <p class="small-note">Select a state to see how the Live Activity updates.</p>
             </div>
           </div>
 
@@ -222,7 +295,7 @@
                 <div class="wallpaper-shape one"></div>
                 <div class="wallpaper-shape two"></div>
                 <div class="island" id="island">
-                  <img src="assets/mascots/blue.png" alt="">
+                  <img src="assets/mascots/blue.webp" alt="">
                   <span id="island-text">Gathering your day</span>
                   <span class="wave"><i></i><i></i><i></i><i></i></span>
                 </div>
@@ -231,7 +304,7 @@
                 <div class="lock-weather">☀ &nbsp; A little space for a good day.</div>
                 <div class="live-activity" id="live-activity">
                   <div class="activity-head">
-                    <img src="assets/mascots/blue.png" alt="">
+                    <img src="assets/mascots/blue.webp" alt="">
                     <span>SUZZME</span>
                     <span id="activity-badge">IN PROGRESS</span>
                   </div>
@@ -247,12 +320,14 @@
                 <div class="home-bar"></div>
               </div>
             </div>
-            <span class="phone-caption"><span class="status-dot"></span> Familiar face. Thoughtful updates with zero battery drain.</span>
+            <span class="phone-caption"><span class="status-dot"></span> Sample Live Activity</span>
           </div>
         </div>
       </div>
     </div>
   </div>
+
+</div>
 
 <div class="sr-only" role="status" aria-live="polite" id="announcement"></div>
 </body></html>
